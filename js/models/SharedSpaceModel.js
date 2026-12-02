@@ -5,62 +5,50 @@
  */
 import { db } from '../firebase.js';
 import { APP_ID } from '../config.js';
-import {
-    doc, setDoc, getDoc, updateDoc
-} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+import { doc, setDoc, getDoc, updateDoc } from 'firebase/firestore';
 
-/** Referência ao documento de metadados de um espaço partilhado */
 const getSpaceRef = (spaceId) =>
     doc(db, 'artifacts', APP_ID, 'sharedSpaces', spaceId, 'info', 'meta');
 
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sem 0/O/1/I para legibilidade
+
 export const SharedSpaceModel = {
-    /**
-     * Gera um código alfanumérico aleatório de 8 caracteres maiúsculos.
-     * @returns {string}
-     */
+    /** Gera código criptograficamente aleatório de 8 caracteres */
     generateCode() {
-        return Math.random().toString(36).substring(2, 10).toUpperCase();
+        const bytes = new Uint8Array(8);
+        if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+            crypto.getRandomValues(bytes);
+        } else {
+            for (let i = 0; i < 8; i++) bytes[i] = Math.floor(Math.random() * 256);
+        }
+        return Array.from(bytes, b => ALPHABET[b % ALPHABET.length]).join('');
     },
 
-    /**
-     * Cria um novo espaço partilhado e devolve o código gerado.
-     * @param {string} uid - UID do criador
-     * @param {string} userName - nome do criador
-     * @returns {Promise<string>} spaceId
-     */
     async create(uid, userName) {
         const spaceId = this.generateCode();
         await setDoc(getSpaceRef(spaceId), {
-            createdBy: uid,
-            members: [uid],
+            createdBy:   uid,
+            members:     [uid],
             memberNames: { [uid]: userName || 'Utilizador' },
-            createdAt: new Date().toISOString()
+            createdAt:   new Date().toISOString()
         });
         return spaceId;
     },
 
-    /**
-     * Entra num espaço existente com o código fornecido. Lança erro se inválido ou lotado.
-     * @param {string} uid
-     * @param {string} spaceId - código do espaço
-     * @param {string} userName
-     * @returns {Promise<string>} spaceId confirmado
-     */
     async join(uid, spaceId, userName) {
-        const ref = getSpaceRef(spaceId);
+        const ref  = getSpaceRef(spaceId);
         const snap = await getDoc(ref);
-        if (!snap.exists()) throw new Error("Código inválido. Verifica com quem partilhou.");
+        if (!snap.exists()) throw new Error('Código inválido. Verifica com quem partilhou.');
 
-        const data = snap.data();
+        const data    = snap.data();
         const members = Array.isArray(data.members) ? [...data.members] : [];
 
         if (members.length >= 2 && !members.includes(uid)) {
-            throw new Error("Este espaço já tem 2 membros.");
+            throw new Error('Este espaço já tem 2 membros.');
         }
 
         if (!members.includes(uid)) members.push(uid);
 
-        // Usa notação de objeto plano em vez de arrayUnion para evitar problemas de import
         const update = { members };
         update[`memberNames.${uid}`] = userName || 'Utilizador';
         await updateDoc(ref, update);
@@ -68,11 +56,6 @@ export const SharedSpaceModel = {
         return spaceId;
     },
 
-    /**
-     * Lê os metadados de um espaço partilhado.
-     * @param {string} spaceId
-     * @returns {Promise<Object|null>}
-     */
     async get(spaceId) {
         const snap = await getDoc(getSpaceRef(spaceId));
         return snap.exists() ? { id: spaceId, ...snap.data() } : null;

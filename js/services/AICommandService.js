@@ -1,37 +1,42 @@
 /**
- * AICommandService — interpreta comandos em linguagem natural e executa operações
- * CRUD em transações, empréstimos, assinaturas e cofrinhos via Google Gemini.
+ * AICommandService — interpreta comandos em linguagem natural (CRUD + Modo Consultor/Perguntas + Cupom Fiscal)
+ * via GeminiClient.
  */
-import { geminiConfig }       from '../config.js';
-import { state }              from '../state.js';
-import { LoanModel }          from '../models/LoanModel.js';
-import { SavingsModel }       from '../models/SavingsModel.js';
-import { SubscriptionModel }  from '../models/SubscriptionModel.js';
-import { TransactionModel }   from '../models/TransactionModel.js';
-import { ModalView }          from '../views/ModalView.js';
-import { DashboardView }      from '../views/DashboardView.js';
-import { DateUtils }          from '../utils/DateUtils.js';
+import { GeminiClient }      from './GeminiClient.js';
+import { state }             from '../state.js';
+import { LoanModel }         from '../models/LoanModel.js';
+import { SavingsModel }      from '../models/SavingsModel.js';
+import { SubscriptionModel } from '../models/SubscriptionModel.js';
+import { TransactionModel }  from '../models/TransactionModel.js';
+import { matchCategorizationRule } from '../models/RuleModel.js';
+import { ModalView }         from '../views/ModalView.js';
+import { DashboardView }     from '../views/DashboardView.js';
+import { DateUtils }         from '../utils/DateUtils.js';
+import { esc, isIncome }     from '../utils/sanitize.js';
 
 const fmt = (v) => (v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 export const AICommandService = {
-    /**
-     * Ponto de entrada: interpreta o texto e executa a operação correspondente.
-     * @param {string} text - comando em linguagem natural
-     * @param {string} currentMonth - mês activo no formato YYYY-MM
-     */
-    async handle(text, currentMonth) {
+    async handle(text, currentMonth, { imageBase64 = null, imageMimeType = 'image/jpeg' } = {}) {
         const uid     = state.currentUser?.uid;
         const spaceId = (state.viewMode === 'shared' && state.sharedSpaceId) ? state.sharedSpaceId : null;
-
-        if (!text || !uid) return;
+        if ((!text && !imageBase64) || !uid) return;
 
         ModalView.setAILoading(true);
         try {
-            const intent = await this._parseIntent(text);
-            if (!intent?.action || !intent?.entity) {
+            const intent = await this._parseIntent(text || 'Extrair itens deste cupom fiscal', currentMonth, imageBase64, imageMimeType);
+            if (!intent?.action) {
                 ModalView.showToast('IA não compreendeu o comando. Tenta reformulá-lo.', 'error');
                 DashboardView.setAIStatus(false);
+                return;
+            }
+            if (intent.action === 'query') {
+                this._showAnswer(intent.answer || 'Não encontrei dados suficientes para responder.');
+                DashboardView.setAIStatus(true);
+                return;
+            }
+            if (!intent.entity) {
+                ModalView.showToast('IA não reconheceu o tipo de registo.', 'error');
                 return;
             }
             await this._execute(intent, uid, spaceId, currentMonth);
@@ -44,130 +49,96 @@ export const AICommandService = {
         }
     },
 
-    // ─── Parsing ─────────────────────────────────────────────────────────────
-
-    async _parseIntent(text) {
-        if (!geminiConfig.apiKey) {
-            throw Object.assign(new Error('Chave Gemini não configurada.'), { code: 'NO_KEY' });
+    _showAnswer(answer) {
+        const box = document.getElementById('ai-answer-box');
+        const txt = document.getElementById('ai-answer-text');
+        if (box && txt) {
+            txt.textContent = answer;
+            box.classList.remove('hidden');
+        } else {
+            ModalView.showToast(answer, 'info');
         }
+    },
 
-        const loans = (state.loans         || []).map(l => ({ id: l.id, debtor: l.debtor, amount: l.amount }));
+    async _parseIntent(text, currentMonth, imageBase64, imageMimeType) {
+        // Inclui transações recentes do mês para suportar edição/exclusão e perguntas consultivas
+        const recentTx = (state.transactions || [])
+            .filter(t => t.monthKey === currentMonth)
+            .slice(0, 40)
+            .map(t => ({
+                id: t.id, desc: t.desc, amount: t.amount,
+                type: isIncome(t) ? 'income' : 'expense',
+                category: t.category, method: t.method, date: t.date
+            }));
+        const loans = (state.loans         || []).map(l => ({ id: l.id, debtor: l.debtor, amount: l.amount, direction: l.direction || 'lent' }));
         const subs  = (state.subscriptions || []).map(s => ({ id: s.id, desc: s.desc, amount: s.amount, active: s.active }));
-        const jars  = (state.savings        || []).map(j => ({ id: j.id, name: j.name, saved: j.saved, goal: j.goal }));
-        const today = new Date().toISOString().slice(0, 10);
+        const jars  = (state.savings       || []).map(j => ({ id: j.id, name: j.name, saved: j.saved, goal: j.goal }));
+        const today = DateUtils.today();
 
-        const prompt = `Você é um assistente financeiro. Analise o comando em português e retorne APENAS JSON válido, sem texto extra, sem markdown.
+        // Resumo agregado para perguntas consultivas
+        const monthInc = recentTx.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+        const monthExp = recentTx.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
 
-ENTIDADES E CAMPOS:
-- transaction: desc, amount(>0), category(Receita/Alimentação/Transporte/Saúde/Lazer/Casa/Educação/Vestuário/Serviços/Outros), method(Dinheiro/Pix/Cartão Débito/Cartão/Boleto), bank
-- loan: debtor, amount, interestRate(%), startDate(YYYY-MM-DD), dueDate(YYYY-MM-DD), installments, paymentType(Saldo/Parcela), paymentDay(1-31), method(Dinheiro/Pix/Cartão/Boleto), notes
-- subscription: desc, amount, category, method(Dinheiro/Pix/Cartão Débito/Cartão/Boleto), bank, dayOfMonth(1-31)
-- savings: name, emoji, goal(meta em R$), yieldRate(%anual)
+        const prompt = `Você é um assistente financeiro inteligente. Analise o pedido em português e retorne APENAS JSON válido, sem markdown.
 
-REGISTOS EXISTENTES (para identificar alvos em edições/deleções):
+SE FOR UMA PERGUNTA / CONSULTA / CONSELHO FINANCEIRO (ex: "quanto gastei?", "onde estou gastando mais?", "posso comprar X?"):
+Retorne: {"action":"query","answer":"resposta clara, direta e útil em português baseada nos dados abaixo"}
+
+ENTIDADES PARA CRUD:
+- transaction: desc, amount(>0), type("income"|"expense"), category, method("Dinheiro/Pix"|"Cartão Débito"|"Cartão"|"Boleto"), bank, place
+- loan: debtor, amount, direction("lent"|"borrowed"), interestRate(%), interestType("simple"|"compound"), startDate, dueDate, installments, paymentDay, method, notes
+- subscription: desc, amount, category, method, bank, dayOfMonth(1-31)
+- savings: name, emoji, goal, yieldRate(%anual)
+
+DADOS DO UTILIZADOR (mês ${currentMonth}, Receitas: R$${monthInc.toFixed(2)}, Despesas: R$${monthExp.toFixed(2)}, Metas: ${JSON.stringify(state.budgets || {})}):
+Transações recentes: ${JSON.stringify(recentTx)}
 Empréstimos: ${JSON.stringify(loans)}
 Assinaturas: ${JSON.stringify(subs)}
 Cofrinhos: ${JSON.stringify(jars)}
 
-FORMATOS DE RESPOSTA:
-- Criar 1 registo: {"action":"create","entity":"ENTIDADE","data":{...campos}}
-- Criar várias transações: {"action":"create","entity":"transaction","items":[{...},{...}]}
-- Editar: {"action":"edit","entity":"ENTIDADE","targetId":"ID_EXATO","data":{...campos alterados}}
-- Apagar permanentemente: {"action":"delete","entity":"ENTIDADE","targetId":"ID_EXATO"}
-- Cancelar assinatura (soft-delete): {"action":"cancel","entity":"subscription","targetId":"ID_EXATO"}
-- Depositar em cofrinho: {"action":"deposit","entity":"savings","targetId":"ID_EXATO","data":{"amount":X}}
-- Levantar/sacar de cofrinho: {"action":"withdraw","entity":"savings","targetId":"ID_EXATO","data":{"amount":X}}
+FORMATOS CRUD:
+- Criar 1 registo: {"action":"create","entity":"ENTIDADE","data":{...}}
+- Criar várias transações: {"action":"create","entity":"transaction","items":[{...}]}
+- Editar: {"action":"edit","entity":"ENTIDADE","targetId":"ID_EXATO","data":{...}}
+- Apagar: {"action":"delete","entity":"ENTIDADE","targetId":"ID_EXATO"}
+- Cancelar assinatura: {"action":"cancel","entity":"subscription","targetId":"ID_EXATO"}
+- Depositar/Levantar cofrinho: {"action":"deposit"|"withdraw","entity":"savings","targetId":"ID_EXATO","data":{"amount":X}}
 
-REGRAS DE CLASSIFICAÇÃO:
-- Gastos ou receitas do dia a dia → entity "transaction"
-- Menções a empréstimo, devedor, juros, credor → entity "loan"
-- Recorrente/mensal/assinatura/netflix/spotify/plano → entity "subscription"
-- Cofrinho/poupança/guardar/economizar/meta → entity "savings"
-- Para editar ou apagar, usa o ID exato do registo existente com nome/descrição mais próximo ao pedido
-- Data atual: ${today}
+Data local atual: ${today}
+Pedido: "${text}"`;
 
-Comando: "${text}"`;
-
-        const modelName = geminiConfig.model || 'gemini-1.5-flash';
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${geminiConfig.apiKey}`;
-
-        let response;
-        try {
-            response = await fetch(url, {
-                method:  'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body:    JSON.stringify({
-                    contents:         [{ parts: [{ text: prompt }] }],
-                    generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
-                })
-            });
-        } catch (fetchErr) {
-            throw Object.assign(new Error(fetchErr.message || 'Falha de rede'), { code: 'NETWORK' });
-        }
-
-        if (!response.ok) {
-            const errBody = await response.json().catch(() => ({}));
-            throw Object.assign(new Error(errBody?.error?.message || `HTTP ${response.status}`), {
-                code:      response.status,
-                apiStatus: errBody?.error?.status || ''
-            });
-        }
-
-        const res = await response.json();
-        const raw = res.candidates?.[0]?.content?.parts?.[0]?.text || '';
-
-        if (!raw) {
-            const reason = res.candidates?.[0]?.finishReason || 'UNKNOWN';
-            throw Object.assign(new Error(`Gemini bloqueou (${reason}).`), { code: 'BLOCKED' });
-        }
-
-        let intent;
-        try {
-            intent = JSON.parse(raw);
-        } catch {
-            const match = raw.match(/\{[\s\S]*\}/);
-            if (match) intent = JSON.parse(match[0]);
-            else throw new Error('Resposta da IA não é JSON válido');
-        }
-
-        return intent;
+        const raw = await GeminiClient.generate({ prompt, imageBase64, imageMimeType });
+        return GeminiClient.parseJSON(raw);
     },
-
-    // ─── Execução ────────────────────────────────────────────────────────────
 
     async _execute(intent, uid, spaceId, currentMonth) {
         const { action, entity, data = {}, items, targetId } = intent;
-
         switch (entity) {
-            case 'transaction':
-                await this._handleTransaction(action, data, items, targetId, uid, spaceId, currentMonth);
-                break;
-            case 'loan':
-                await this._handleLoan(action, data, targetId, uid, spaceId);
-                break;
-            case 'subscription':
-                await this._handleSubscription(action, data, targetId, uid, spaceId);
-                break;
-            case 'savings':
-                await this._handleSavings(action, data, targetId, uid, spaceId);
-                break;
-            default:
-                ModalView.showToast('IA não reconheceu o tipo de registo.', 'error');
+            case 'transaction':  await this._handleTransaction(action, data, items, targetId, uid, spaceId, currentMonth); break;
+            case 'loan':         await this._handleLoan(action, data, targetId, uid, spaceId); break;
+            case 'subscription': await this._handleSubscription(action, data, targetId, uid, spaceId); break;
+            case 'savings':      await this._handleSavings(action, data, targetId, uid, spaceId); break;
+            default: ModalView.showToast('IA não reconheceu o tipo de registo.', 'error');
         }
     },
-
-    // ─── Transações ──────────────────────────────────────────────────────────
 
     async _handleTransaction(action, data, items, targetId, uid, spaceId, currentMonth) {
         if (action === 'create') {
             const list = Array.isArray(items) ? items : [data];
-            const normalised = list.map(i => ({
-                desc:     i.desc     || 'Sem descrição',
-                amount:   parseFloat(i.amount)   || 0,
-                category: i.category || 'Outros',
-                method:   i.method   || 'Dinheiro/Pix',
-                bank:     i.bank     || ''
-            })).filter(i => i.amount > 0);
+            const normalised = list.map(i => {
+                const desc   = i.desc || 'Sem descrição';
+                const rule   = matchCategorizationRule(desc, state.rules);
+                const txType = rule?.type || (i.type === 'income' || i.category === 'Receita' ? 'income' : 'expense');
+                return {
+                    desc,
+                    amount:   parseFloat(i.amount) || 0,
+                    type:     txType,
+                    category: rule?.category || (i.category === 'Receita' ? 'Salário' : (i.category || 'Outros')),
+                    method:   rule?.method   || i.method || 'Dinheiro/Pix',
+                    bank:     rule?.bank     || i.bank || '',
+                    place:    i.place || ''
+                };
+            }).filter(i => i.amount > 0);
 
             if (!normalised.length) {
                 ModalView.showToast('IA não conseguiu extrair dados. Tenta ser mais específico.', 'error');
@@ -179,7 +150,7 @@ Comando: "${text}"`;
             if (!confirmed) { ModalView.showToast('Operação cancelada.'); return; }
 
             for (const i of normalised) {
-                await TransactionModel.add(uid, { ...i, dateKey: currentMonth }, spaceId);
+                await TransactionModel.add(uid, { ...i, dateKey: currentMonth, date: DateUtils.today() }, spaceId);
             }
             ModalView.showToast(`${normalised.length} transação(ões) adicionada(s)!`, 'success');
             DashboardView.setAIStatus(true);
@@ -191,9 +162,7 @@ Comando: "${text}"`;
         if (action === 'edit' && targetId) {
             const tx = (state.transactions || []).find(t => t.id === targetId);
             if (!tx) { ModalView.showToast('Transação não encontrada.', 'error'); return; }
-            const confirmed = await this._confirmAction(
-                `Editar transação "${tx.desc}"`, this._formatFields(data)
-            );
+            const confirmed = await this._confirmAction(`Editar transação "${tx.desc}"`, this._formatFields(data));
             if (!confirmed) { ModalView.showToast('Operação cancelada.'); return; }
             await TransactionModel.update(uid, targetId, data, spaceId);
             ModalView.showToast('Transação actualizada!', 'success');
@@ -212,8 +181,6 @@ Comando: "${text}"`;
         }
     },
 
-    // ─── Empréstimos ─────────────────────────────────────────────────────────
-
     async _handleLoan(action, data, targetId, uid, spaceId) {
         if (action === 'create') {
             if (!data.debtor || !data.amount) {
@@ -229,8 +196,10 @@ Comando: "${text}"`;
             await LoanModel.add(uid, {
                 debtor:       data.debtor,
                 amount:       parseFloat(data.amount),
+                direction:    data.direction === 'borrowed' ? 'borrowed' : 'lent',
                 interestRate: parseFloat(data.interestRate) || 0,
-                startDate:    data.startDate   || '',
+                interestType: data.interestType === 'compound' ? 'compound' : 'simple',
+                startDate:    data.startDate   || DateUtils.today(),
                 dueDate:      data.dueDate     || '',
                 installments: Math.max(1, parseInt(installments) || 1),
                 paymentDay:   data.paymentDay  || null,
@@ -238,16 +207,14 @@ Comando: "${text}"`;
                 method:       data.method      || 'Dinheiro',
                 notes:        data.notes       || ''
             }, spaceId);
-            ModalView.showToast(`Empréstimo de ${fmt(data.amount)} a ${data.debtor} criado!`, 'success');
+            ModalView.showToast(`Empréstimo de ${fmt(data.amount)} (${data.debtor}) criado!`, 'success');
             return;
         }
 
         if (action === 'edit' && targetId) {
             const loan = (state.loans || []).find(l => l.id === targetId);
             if (!loan) { ModalView.showToast('Empréstimo não encontrado.', 'error'); return; }
-            const confirmed = await this._confirmAction(
-                `Editar empréstimo — ${loan.debtor}`, this._formatFields(data)
-            );
+            const confirmed = await this._confirmAction(`Editar empréstimo — ${loan.debtor}`, this._formatFields(data));
             if (!confirmed) { ModalView.showToast('Operação cancelada.'); return; }
             await LoanModel.update(uid, targetId, data, spaceId);
             ModalView.showToast(`Empréstimo de ${loan.debtor} actualizado!`, 'success');
@@ -257,16 +224,12 @@ Comando: "${text}"`;
         if (action === 'delete' && targetId) {
             const loan = (state.loans || []).find(l => l.id === targetId);
             if (!loan) { ModalView.showToast('Empréstimo não encontrado.', 'error'); return; }
-            const confirmed = await this._confirmAction(
-                `Apagar empréstimo de ${loan.debtor} (${fmt(loan.amount)})?`, ''
-            );
+            const confirmed = await this._confirmAction(`Apagar empréstimo de ${loan.debtor} (${fmt(loan.amount)})?`, '');
             if (!confirmed) { ModalView.showToast('Operação cancelada.'); return; }
             await LoanModel.delete(uid, targetId, spaceId);
             ModalView.showToast(`Empréstimo de ${loan.debtor} apagado!`, 'success');
         }
     },
-
-    // ─── Assinaturas ─────────────────────────────────────────────────────────
 
     async _handleSubscription(action, data, targetId, uid, spaceId) {
         if (action === 'create') {
@@ -285,7 +248,7 @@ Comando: "${text}"`;
                 method:     data.method     || 'Cartão',
                 bank:       data.bank       || '',
                 dayOfMonth: data.dayOfMonth || 1,
-                startDate:  new Date().toISOString().slice(0, 10)
+                startDate:  DateUtils.today()
             }, spaceId);
             ModalView.showToast(`Assinatura "${data.desc}" criada — ${fmt(data.amount)}/mês!`, 'success');
             return;
@@ -294,9 +257,7 @@ Comando: "${text}"`;
         if (action === 'edit' && targetId) {
             const sub = (state.subscriptions || []).find(s => s.id === targetId);
             if (!sub) { ModalView.showToast('Assinatura não encontrada.', 'error'); return; }
-            const confirmed = await this._confirmAction(
-                `Editar assinatura — ${sub.desc}`, this._formatFields(data)
-            );
+            const confirmed = await this._confirmAction(`Editar assinatura — ${sub.desc}`, this._formatFields(data));
             if (!confirmed) { ModalView.showToast('Operação cancelada.'); return; }
             await SubscriptionModel.update(uid, targetId, data, spaceId);
             ModalView.showToast(`Assinatura "${sub.desc}" actualizada!`, 'success');
@@ -316,16 +277,12 @@ Comando: "${text}"`;
         if (action === 'delete' && targetId) {
             const sub = (state.subscriptions || []).find(s => s.id === targetId);
             if (!sub) { ModalView.showToast('Assinatura não encontrada.', 'error'); return; }
-            const confirmed = await this._confirmAction(
-                `Apagar assinatura "${sub.desc}" permanentemente?`, ''
-            );
+            const confirmed = await this._confirmAction(`Apagar assinatura "${sub.desc}" permanentemente?`, '');
             if (!confirmed) { ModalView.showToast('Operação cancelada.'); return; }
             await SubscriptionModel.delete(uid, targetId, spaceId);
             ModalView.showToast(`Assinatura "${sub.desc}" apagada!`, 'success');
         }
     },
-
-    // ─── Cofrinhos ───────────────────────────────────────────────────────────
 
     async _handleSavings(action, data, targetId, uid, spaceId) {
         if (action === 'create') {
@@ -348,9 +305,7 @@ Comando: "${text}"`;
         if (action === 'edit' && targetId) {
             const jar = (state.savings || []).find(j => j.id === targetId);
             if (!jar) { ModalView.showToast('Cofrinho não encontrado.', 'error'); return; }
-            const confirmed = await this._confirmAction(
-                `Editar cofrinho — ${jar.name}`, this._formatFields(data)
-            );
+            const confirmed = await this._confirmAction(`Editar cofrinho — ${jar.name}`, this._formatFields(data));
             if (!confirmed) { ModalView.showToast('Operação cancelada.'); return; }
             await SavingsModel.update(uid, targetId, data, spaceId);
             ModalView.showToast(`Cofrinho "${jar.name}" actualizado!`, 'success');
@@ -380,25 +335,22 @@ Comando: "${text}"`;
                 await SavingsModel.deposit(uid, targetId, amount, spaceId);
                 ModalView.showToast(`${fmt(amount)} depositado em "${jar.name}"!`, 'success');
             } else {
-                if (amount > jar.saved) {
-                    ModalView.showToast('Saldo insuficiente no cofrinho.', 'error'); return;
-                }
+                if (amount > jar.saved) { ModalView.showToast('Saldo insuficiente no cofrinho.', 'error'); return; }
                 await SavingsModel.withdraw(uid, targetId, amount, spaceId);
                 ModalView.showToast(`${fmt(amount)} levantado de "${jar.name}".`);
             }
         }
     },
 
-    // ─── Utilitários ─────────────────────────────────────────────────────────
-
     _confirmAction(title, details) {
         return new Promise(resolve => {
             ModalView.openConfirmModal({
                 title,
-                message:      details
-                    ? `<p class="text-xs text-slate-500 mt-2 whitespace-pre-line">${details}</p>`
+                htmlMessage: details
+                    ? `<p class="text-xs text-slate-500 mt-2 whitespace-pre-line">${esc(details)}</p>`
                     : '',
                 confirmLabel: 'Confirmar',
+                confirmClass: 'w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl transition hover:bg-indigo-700',
                 onConfirm:    () => resolve(true),
                 onCancel:     () => resolve(false)
             });
@@ -426,9 +378,9 @@ Comando: "${text}"`;
     _handleError(err) {
         const code = err?.code;
         let msg;
-        if      (code === 'NO_KEY')                                      msg = 'Chave Gemini não configurada. Edita js/config.js.';
-        else if (code === 400 || err?.apiStatus === 'INVALID_ARGUMENT')  msg = 'Chave da API Gemini inválida.';
-        else if (code === 403 || err?.apiStatus === 'PERMISSION_DENIED') msg = 'Acesso negado pela API Gemini.';
+        if      (code === 'NO_KEY')                                       msg = 'Chave Gemini não configurada. Configura .env.local ou Cloud Functions.';
+        else if (code === 400 || err?.apiStatus === 'INVALID_ARGUMENT')   msg = 'Chave da API Gemini inválida.';
+        else if (code === 403 || err?.apiStatus === 'PERMISSION_DENIED')  msg = 'Acesso negado pela API Gemini.';
         else if (code === 429 || err?.apiStatus === 'RESOURCE_EXHAUSTED') msg = 'Limite Gemini atingido. Aguarda e tenta novamente.';
         else if (code === 'BLOCKED')                                      msg = 'Gemini bloqueou a resposta. Reformula o comando.';
         else if (code === 'NETWORK')                                      msg = 'Sem acesso à API Gemini. Verifica a ligação.';

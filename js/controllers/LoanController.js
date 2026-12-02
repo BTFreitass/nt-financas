@@ -1,25 +1,23 @@
 /**
- * LoanController — gere empréstimos com parcelas, retroativos, tipos de pagamento
- * e liquidação automática. Suporta modo pessoal e partilhado.
+ * LoanController — gere empréstimos com direção (A Receber / A Pagar),
+ * juros simples ou compostos (Tabela Price), progresso de parcelas e liquidação automática.
  */
 import { LoanModel }        from '../models/LoanModel.js';
 import { TransactionModel } from '../models/TransactionModel.js';
 import { ModalView }        from '../views/ModalView.js';
 import { DateUtils }        from '../utils/DateUtils.js';
+import { esc }              from '../utils/sanitize.js';
 import { state }            from '../state.js';
 
 const fmt = (v) => (v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 export class LoanController {
-    /**
-     * @param {{ getSelectedMonth?: function }} options
-     */
     constructor({ getSelectedMonth } = {}) {
         this._loans           = [];
         this._uid             = null;
         this._unsubscribe     = null;
         this._editingId       = null;
-        this.getSelectedMonth = getSelectedMonth || (() => new Date().toISOString().slice(0, 7));
+        this.getSelectedMonth = getSelectedMonth || (() => DateUtils.currentMonth());
     }
 
     _activeSpaceId() {
@@ -45,9 +43,7 @@ export class LoanController {
         });
     }
 
-    restartSync() {
-        if (this._uid) this.startSync(this._uid);
-    }
+    restartSync() { if (this._uid) this.startSync(this._uid); }
 
     stopSync() {
         if (this._unsubscribe) { this._unsubscribe(); this._unsubscribe = null; }
@@ -55,8 +51,6 @@ export class LoanController {
         state.loans = [];
         this._renderLoans();
     }
-
-    // ─── Binds ──────────────────────────────────────────────────────────────
 
     _bindFormToggle() {
         document.getElementById('btn-open-loan-form')?.addEventListener('click', () => {
@@ -98,8 +92,6 @@ export class LoanController {
         });
     }
 
-    // ─── Formulário ─────────────────────────────────────────────────────────
-
     _clearForm() {
         ['loan-debtor','loan-amount','loan-interest','loan-start-date','loan-due-date',
          'loan-installments','loan-payment-day','loan-notes'].forEach(id => {
@@ -110,18 +102,20 @@ export class LoanController {
     }
 
     async _createLoan() {
-        const uid         = state.currentUser?.uid;
-        const debtor      = document.getElementById('loan-debtor')?.value?.trim();
-        const amount      = parseFloat(document.getElementById('loan-amount')?.value);
-        const rate        = parseFloat(document.getElementById('loan-interest')?.value) || 0;
-        const start       = document.getElementById('loan-start-date')?.value || '';
-        const due         = document.getElementById('loan-due-date')?.value   || '';
-        const paymentType = document.getElementById('loan-payment-type')?.value || 'Saldo';
-        const paymentDay  = parseInt(document.getElementById('loan-payment-day')?.value) || null;
-        const method      = document.getElementById('loan-method')?.value || 'Dinheiro';
-        const notes       = document.getElementById('loan-notes')?.value?.trim() || '';
+        const uid          = state.currentUser?.uid;
+        const debtor       = document.getElementById('loan-debtor')?.value?.trim();
+        const amount       = parseFloat(document.getElementById('loan-amount')?.value);
+        const rate         = parseFloat(document.getElementById('loan-interest')?.value) || 0;
+        const interestType = document.getElementById('loan-interest-type')?.value || 'simple';
+        const direction    = document.getElementById('loan-direction')?.value || 'lent';
+        const start        = document.getElementById('loan-start-date')?.value || '';
+        const due          = document.getElementById('loan-due-date')?.value   || '';
+        const paymentType  = document.getElementById('loan-payment-type')?.value || 'Saldo';
+        const paymentDay   = parseInt(document.getElementById('loan-payment-day')?.value) || null;
+        const method       = document.getElementById('loan-method')?.value || 'Dinheiro';
+        const notes        = document.getElementById('loan-notes')?.value?.trim() || '';
 
-        if (!uid || !debtor) { ModalView.showToast('Indica o nome do devedor.', 'error'); return; }
+        if (!uid || !debtor) { ModalView.showToast('Indica o nome do devedor/credor.', 'error'); return; }
         if (!amount || amount <= 0) { ModalView.showToast('Indica um valor válido.', 'error'); return; }
 
         const manualInst = parseInt(document.getElementById('loan-installments')?.value);
@@ -131,29 +125,30 @@ export class LoanController {
         }
 
         await LoanModel.add(uid, {
-            debtor, amount, interestRate: rate, startDate: start, dueDate: due,
-            installments, paymentDay, paymentType, method, notes
+            debtor, amount, interestRate: rate, interestType, direction,
+            startDate: start, dueDate: due, installments, paymentDay, paymentType, method, notes
         }, this._activeSpaceId());
 
         document.getElementById('loan-form')?.classList.add('hidden');
         this._clearForm();
-        ModalView.showToast(`Empréstimo de ${fmt(amount)} a ${debtor} registado!`, 'success');
+        ModalView.showToast(`Empréstimo de ${fmt(amount)} (${debtor}) registado!`, 'success');
     }
-
-    // ─── Edit Modal ──────────────────────────────────────────────────────────
 
     _openEditModal(loan) {
         this._editingId = loan.id;
-        document.getElementById('loan-edit-debtor').value       = loan.debtor       || '';
-        document.getElementById('loan-edit-amount').value       = loan.amount       || '';
-        document.getElementById('loan-edit-interest').value     = loan.interestRate || '';
-        document.getElementById('loan-edit-start').value        = loan.startDate    || '';
-        document.getElementById('loan-edit-due').value          = loan.dueDate      || '';
-        document.getElementById('loan-edit-installments').value = loan.installments || 1;
-        document.getElementById('loan-edit-payment-day').value  = loan.paymentDay   || '';
-        document.getElementById('loan-edit-payment-type').value = loan.paymentType  || 'Saldo';
-        document.getElementById('loan-edit-method').value       = loan.method       || 'Dinheiro';
-        document.getElementById('loan-edit-notes').value        = loan.notes        || '';
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        set('loan-edit-debtor',        loan.debtor       || '');
+        set('loan-edit-amount',        loan.amount       || '');
+        set('loan-edit-interest',      loan.interestRate || '');
+        set('loan-edit-interest-type', loan.interestType || 'simple');
+        set('loan-edit-direction',     loan.direction    || 'lent');
+        set('loan-edit-start',         loan.startDate    || '');
+        set('loan-edit-due',           loan.dueDate      || '');
+        set('loan-edit-installments',  loan.installments || 1);
+        set('loan-edit-payment-day',   loan.paymentDay   || '');
+        set('loan-edit-payment-type',  loan.paymentType  || 'Saldo');
+        set('loan-edit-method',        loan.method       || 'Dinheiro');
+        set('loan-edit-notes',         loan.notes        || '');
         document.getElementById('loan-edit-modal')?.classList.remove('hidden');
     }
 
@@ -165,6 +160,8 @@ export class LoanController {
         const debtor       = document.getElementById('loan-edit-debtor')?.value?.trim();
         const amount       = parseFloat(document.getElementById('loan-edit-amount')?.value);
         const rate         = parseFloat(document.getElementById('loan-edit-interest')?.value) || 0;
+        const interestType = document.getElementById('loan-edit-interest-type')?.value || 'simple';
+        const direction    = document.getElementById('loan-edit-direction')?.value || 'lent';
         const start        = document.getElementById('loan-edit-start')?.value || '';
         const due          = document.getElementById('loan-edit-due')?.value   || '';
         const installments = parseInt(document.getElementById('loan-edit-installments')?.value) || 1;
@@ -177,20 +174,19 @@ export class LoanController {
             ModalView.showToast('Preenche os campos obrigatórios.', 'error'); return;
         }
 
-        const total        = LoanModel.calcTotal(amount, rate, start, due);
+        const total        = LoanModel.calcTotal(amount, rate, start, due, { interestType, installments });
         const installValue = total / installments;
 
         await LoanModel.update(uid, this._editingId, {
-            debtor, amount, interestRate: rate, startDate: start, dueDate: due,
-            installments, installValue, paymentDay, paymentType, method, notes
+            debtor, amount, interestRate: rate, interestType, direction,
+            startDate: start, dueDate: due, installments, installValue,
+            paymentDay, paymentType, method, notes
         }, this._activeSpaceId());
 
         document.getElementById('loan-edit-modal')?.classList.add('hidden');
         this._editingId = null;
         ModalView.showToast('Empréstimo actualizado!', 'success');
     }
-
-    // ─── Render ─────────────────────────────────────────────────────────────
 
     _renderLoans() {
         const container = document.getElementById('loans-list');
@@ -202,41 +198,56 @@ export class LoanController {
         }
 
         const currentMonthKey = this.getSelectedMonth();
+        const today           = DateUtils.today();
 
-        const pending      = this._loans.filter(l => !(l.paidMonths || []).includes(currentMonthKey));
-        const totalPending = pending.reduce((s, l) => {
-            const t = LoanModel.calcTotal(l.amount, l.interestRate, l.startDate, l.dueDate);
+        const pendingLent     = this._loans.filter(l => (l.direction || 'lent') === 'lent' && !(l.paidMonths || []).includes(currentMonthKey));
+        const pendingBorrowed = this._loans.filter(l => l.direction === 'borrowed' && !(l.paidMonths || []).includes(currentMonthKey));
+
+        const sumInstall = (arr) => arr.reduce((s, l) => {
+            const t = LoanModel.calcTotal(l.amount, l.interestRate, l.startDate, l.dueDate, {
+                interestType: l.interestType || 'simple', installments: l.installments || 1
+            });
             return s + t / (l.installments || 1);
         }, 0);
 
-        const summary = pending.length
-            ? `<div class="bg-amber-50 border border-amber-100 rounded-2xl px-4 py-3 mb-4 flex justify-between items-center">
-                <span class="text-xs font-bold text-amber-700">${pending.length} em aberto</span>
-                <span class="text-sm font-bold text-amber-800">${fmt(totalPending)}</span>
-               </div>` : '';
+        const summary = `
+            <div class="grid grid-cols-2 gap-2 mb-4">
+                <div class="bg-emerald-50 border border-emerald-100 rounded-2xl px-3 py-2.5">
+                    <div class="text-[9px] font-bold text-emerald-600 uppercase">A Receber (${pendingLent.length})</div>
+                    <div class="text-sm font-bold text-emerald-700 money-value">${fmt(sumInstall(pendingLent))}</div>
+                </div>
+                <div class="bg-rose-50 border border-rose-100 rounded-2xl px-3 py-2.5">
+                    <div class="text-[9px] font-bold text-rose-600 uppercase">A Pagar (${pendingBorrowed.length})</div>
+                    <div class="text-sm font-bold text-rose-700 money-value">${fmt(sumInstall(pendingBorrowed))}</div>
+                </div>
+            </div>`;
 
         container.innerHTML = summary + this._loans.map(loan => {
-            const total        = LoanModel.calcTotal(loan.amount, loan.interestRate, loan.startDate, loan.dueDate);
+            const total        = LoanModel.calcTotal(loan.amount, loan.interestRate, loan.startDate, loan.dueDate, {
+                interestType: loan.interestType || 'simple', installments: loan.installments || 1
+            });
             const installments = loan.installments || 1;
             const installValue = total / installments;
+            const paidCount    = (loan.paidMonths || []).length;
+            const remaining    = LoanModel.calcRemaining(loan);
             const isPaid       = (loan.paidMonths || []).includes(currentMonthKey);
-            const overdue      = loan.dueDate && !isPaid && new Date(loan.dueDate + 'T12:00:00') < new Date();
+            const overdue      = loan.dueDate && !isPaid && loan.dueDate < today;
             const hasInt       = (loan.interestRate || 0) > 0;
+            const isBorrowed   = loan.direction === 'borrowed';
 
-            const typeBadge = loan.paymentType ? `<span class="px-1.5 py-0.5 text-[10px] font-bold rounded-lg ${
-                loan.paymentType === 'Crédito' ? 'bg-indigo-100 text-indigo-600' :
-                loan.paymentType === 'Débito'  ? 'bg-emerald-100 text-emerald-600' : 'bg-slate-100 text-slate-500'
-            }">${loan.paymentType}</span>` : '';
+            const dirBadge = isBorrowed
+                ? `<span class="px-1.5 py-0.5 text-[10px] font-bold rounded-lg bg-rose-100 text-rose-700">A Pagar</span>`
+                : `<span class="px-1.5 py-0.5 text-[10px] font-bold rounded-lg bg-emerald-100 text-emerald-700">A Receber</span>`;
 
             const installBadge = installments > 1
-                ? `<span class="px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded-lg text-[10px] font-bold">${installments}x ${fmt(installValue)}</span>` : '';
+                ? `<span class="px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded-lg text-[10px] font-bold">${paidCount}/${installments} · ${fmt(installValue)}</span>` : '';
 
             const payDayBadge = loan.paymentDay
                 ? `<span class="px-1.5 py-0.5 bg-slate-100 text-slate-500 rounded-lg text-[10px] font-semibold">dia ${loan.paymentDay}</span>` : '';
 
             return `
             <div class="flex items-start gap-3 p-3 rounded-2xl mb-2 ${isPaid ? 'bg-emerald-50/50 opacity-70' : overdue ? 'bg-rose-50' : 'bg-slate-50'}">
-                <button data-loan-toggle="${loan.id}" data-loan-month-paid="${isPaid}" data-loan-month-key="${currentMonthKey}" data-loan-type="${loan.paymentType || 'Saldo'}"
+                <button data-loan-toggle="${esc(loan.id)}" data-loan-month-paid="${isPaid}" data-loan-month-key="${esc(currentMonthKey)}"
                     class="mt-0.5 w-5 h-5 rounded-full border-2 shrink-0 flex items-center justify-center transition hover:scale-110
                     ${isPaid ? 'bg-emerald-500 border-emerald-500 text-white' : overdue ? 'border-rose-400' : 'border-slate-300'}">
                     ${isPaid ? '<svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><polyline points="20 6 9 17 4 12"/></svg>' : ''}
@@ -244,51 +255,57 @@ export class LoanController {
                 <div class="flex-1 min-w-0">
                     <div class="flex justify-between items-start gap-2">
                         <div class="min-w-0 flex-1">
-                            <div class="text-sm font-bold ${isPaid ? 'line-through text-slate-400' : 'text-slate-800'}">${loan.debtor}</div>
+                            <div class="text-sm font-bold ${isPaid ? 'line-through text-slate-400' : 'text-slate-800'}">${esc(loan.debtor)}</div>
                             <div class="text-[10px] text-slate-400 mt-0.5">
-                                ${loan.method} · ${DateUtils.toBR(loan.startDate)}${loan.dueDate ? ` → ${DateUtils.toBR(loan.dueDate)}` : ''}
+                                ${esc(loan.method)} · ${DateUtils.toBR(loan.startDate)}${loan.dueDate ? ` → ${DateUtils.toBR(loan.dueDate)}` : ''}
                                 ${overdue ? '<span class="text-rose-500 font-bold ml-1">VENCIDO</span>' : ''}
                             </div>
-                            ${(typeBadge || installBadge || payDayBadge)
-                                ? `<div class="flex flex-wrap gap-1 mt-1.5">${typeBadge}${installBadge}${payDayBadge}</div>` : ''}
-                            ${loan.notes ? `<div class="text-[10px] text-slate-400 mt-0.5 italic truncate">${loan.notes}</div>` : ''}
+                            <div class="flex flex-wrap gap-1 mt-1.5">${dirBadge}${installBadge}${payDayBadge}</div>
+                            ${loan.notes ? `<div class="text-[10px] text-slate-400 mt-0.5 italic truncate">${esc(loan.notes)}</div>` : ''}
                         </div>
                         <div class="text-right shrink-0">
-                            <div class="text-sm font-bold ${isPaid ? 'text-emerald-600' : overdue ? 'text-rose-600' : 'text-slate-900'}">${fmt(total)}</div>
-                            ${hasInt ? `<div class="text-[10px] text-slate-400">${fmt(loan.amount)} +${loan.interestRate}%/mês</div>` : ''}
+                            <div class="text-sm font-bold money-value ${isPaid ? 'text-emerald-600' : overdue ? 'text-rose-600' : 'text-slate-900'}">${fmt(total)}</div>
+                            ${hasInt ? `<div class="text-[10px] text-slate-400">${loan.interestRate}%/mês (${loan.interestType === 'compound' ? 'Price' : 'simples'})</div>` : ''}
+                            ${installments > 1 ? `<div class="text-[10px] text-slate-400 money-value">Resta: ${fmt(remaining)}</div>` : ''}
                         </div>
                     </div>
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
-                    <button data-loan-edit="${loan.id}" class="w-7 h-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-indigo-500 hover:bg-indigo-50 transition">✎</button>
-                    <button data-loan-delete="${loan.id}" class="w-7 h-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-rose-500 hover:bg-rose-50 transition font-bold">✕</button>
+                    <button data-loan-edit="${esc(loan.id)}" class="w-7 h-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-indigo-500 hover:bg-indigo-50 transition">✎</button>
+                    <button data-loan-delete="${esc(loan.id)}" class="w-7 h-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-rose-500 hover:bg-rose-50 transition font-bold">✕</button>
                 </div>
             </div>`;
         }).join('');
 
         container.querySelectorAll('[data-loan-toggle]').forEach(btn => {
             btn.addEventListener('click', async () => {
-                const uid          = state.currentUser?.uid;
-                const loanId       = btn.dataset.loanToggle;
-                const isPaidMonth  = btn.dataset.loanMonthPaid === 'true';
-                const monthKey     = btn.dataset.loanMonthKey;
-                const payType      = btn.dataset.loanType;
+                const uid         = state.currentUser?.uid;
+                const loanId      = btn.dataset.loanToggle;
+                const isPaidMonth = btn.dataset.loanMonthPaid === 'true';
+                const monthKey    = btn.dataset.loanMonthKey;
                 if (!uid) return;
 
                 await LoanModel.togglePaidForMonth(uid, loanId, isPaidMonth, monthKey, this._activeSpaceId());
 
-                if (!isPaidMonth && payType === 'Crédito') {
-                    const loan = this._loans.find(l => l.id === loanId);
-                    if (loan) {
-                        const total        = LoanModel.calcTotal(loan.amount, loan.interestRate, loan.startDate, loan.dueDate);
-                        const installValue = total / (loan.installments || 1);
-                        await TransactionModel.add(uid, {
-                            desc: `Parcela (Crédito) — ${loan.debtor}`, amount: installValue,
-                            category: 'Receita', method: loan.method || 'Transferência',
-                            bank: '', dateKey: monthKey, date: DateUtils.today(), loanId
-                        }, this._activeSpaceId());
-                        ModalView.showToast(`Receita de ${fmt(installValue)} lançada automaticamente.`, 'success');
-                    }
+                const loan = this._loans.find(l => l.id === loanId);
+                if (!isPaidMonth && loan && loan.paymentType === 'Crédito') {
+                    const total        = LoanModel.calcTotal(loan.amount, loan.interestRate, loan.startDate, loan.dueDate, {
+                        interestType: loan.interestType || 'simple', installments: loan.installments || 1
+                    });
+                    const installValue = total / (loan.installments || 1);
+                    const isBorrowed   = loan.direction === 'borrowed';
+                    await TransactionModel.add(uid, {
+                        desc:     `Parcela Empréstimo — ${loan.debtor}`,
+                        amount:   installValue,
+                        type:     isBorrowed ? 'expense' : 'income',
+                        category: isBorrowed ? 'Outros' : 'Reembolso',
+                        method:   loan.method || 'Dinheiro/Pix',
+                        bank:     '',
+                        dateKey:  monthKey,
+                        date:     DateUtils.today(),
+                        loanId
+                    }, this._activeSpaceId());
+                    ModalView.showToast(`Lançamento de ${fmt(installValue)} criado automaticamente.`, 'success');
                 }
             });
         });
@@ -312,7 +329,7 @@ export class LoanController {
 
                 ModalView.openConfirmModal({
                     title:        'Eliminar Empréstimo',
-                    message:      `Empréstimo de <strong>${loan.debtor}</strong>.<br><span class="text-xs text-slate-400">O que deseja eliminar?</span>`,
+                    htmlMessage:  `Empréstimo de <strong>${esc(loan.debtor)}</strong>.<br><span class="text-xs text-slate-400">O que deseja eliminar?</span>`,
                     confirmLabel: 'Só este mês (reverter pagamento)',
                     confirmClass: isPaidThisMonth
                         ? 'w-full py-4 bg-amber-500 text-white font-bold rounded-2xl transition hover:bg-amber-600'

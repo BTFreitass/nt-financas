@@ -2,19 +2,20 @@
 logs
 *.log
 
-# Dependências
+# Dependências e build
 node_modules/
+functions/node_modules/
+dist/
 
 # Firebase cache
 .firebase/
 
-# Variáveis de ambiente
+# Variáveis de ambiente (segredos locais)
 .env
 .env.local
 .env.*.local
 
-# Ficheiros com chaves de API e credenciais sigilosas
-js/config.js
+# Chaves e credenciais sigilosas
 *.pem
 *.key
 *.p12

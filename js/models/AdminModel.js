@@ -1,26 +1,18 @@
 /**
- * AdminModel — registo de utilizadores e leitura de dados globais para o painel de administração.
- * Path de registo: artifacts/{APP_ID}/registry/{uid}
+ * AdminModel — registo de utilizadores, índice privado de CPF (SHA-256) e leitura global para admin.
  */
 import { db } from '../firebase.js';
 import { APP_ID } from '../config.js';
+import { sha256Hex } from '../utils/sanitize.js';
 import {
-    collection, doc, setDoc, getDocs, query, where
-} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    collection, doc, setDoc, getDoc, getDocs
+} from 'firebase/firestore';
 
-/** Referência da coleção de registo de utilizadores */
-const registryRef = () => collection(db, 'artifacts', APP_ID, 'registry');
-
-/** Referência do documento de um utilizador no registo */
+const registryRef     = () => collection(db, 'artifacts', APP_ID, 'registry');
 const userRegistryRef = (uid) => doc(db, 'artifacts', APP_ID, 'registry', uid);
+const cpfIndexRef     = (cpfHash) => doc(db, 'artifacts', APP_ID, 'cpfIndex', cpfHash);
 
 export const AdminModel = {
-    /**
-     * Guarda ou actualiza o registo do utilizador no login/registo.
-     * Chamado pelo AuthController sempre que um utilizador autentica.
-     * @param {string} uid
-     * @param {{ name: string, email: string, cpf?: string }} data
-     */
     async saveUser(uid, { name, email, cpf }) {
         const payload = {
             uid,
@@ -32,12 +24,6 @@ export const AdminModel = {
         await setDoc(userRegistryRef(uid), payload, { merge: true });
     },
 
-    /**
-     * Regista o utilizador pela primeira vez (cria o documento com createdAt).
-     * Deve ser chamado apenas no registo inicial.
-     * @param {string} uid
-     * @param {{ name: string, email: string, cpf?: string }} data
-     */
     async registerUser(uid, { name, email, cpf }) {
         const payload = {
             uid,
@@ -46,27 +32,46 @@ export const AdminModel = {
             createdAt: new Date().toISOString(),
             lastLogin: new Date().toISOString()
         };
-        if (cpf) payload.cpf = cpf;
+        if (cpf) {
+            payload.cpf = cpf;
+            await this.claimCpf(uid, cpf);
+        }
         await setDoc(userRegistryRef(uid), payload, { merge: true });
     },
 
-    /**
-     * Lê todos os utilizadores registados (apenas para admins).
-     * @returns {Promise<Array>}
-     */
     async getAllUsers() {
         const snap = await getDocs(registryRef());
         return snap.docs.map(d => ({ id: d.id, ...d.data() }));
     },
 
     /**
-     * Verifica se já existe outro utilizador registado com o mesmo CPF.
-     * @param {string} cpf - no mesmo formato guardado no registo (com máscara)
+     * Verifica unicidade de CPF via índice com hash SHA-256 (sem listar a coleção registry).
+     * @param {string} cpf
+     * @param {string|null} currentUid - ignora se pertencer ao próprio usuário
      * @returns {Promise<boolean>}
      */
-    async isCpfTaken(cpf) {
+    async isCpfTaken(cpf, currentUid = null) {
         if (!cpf) return false;
-        const snap = await getDocs(query(registryRef(), where('cpf', '==', cpf)));
-        return !snap.empty;
+        const digits  = cpf.replace(/\D/g, '');
+        if (!digits) return false;
+        const cpfHash = await sha256Hex(digits);
+        try {
+            const snap = await getDoc(cpfIndexRef(cpfHash));
+            if (!snap.exists()) return false;
+            return currentUid ? snap.data().uid !== currentUid : true;
+        } catch (_) {
+            return false;
+        }
+    },
+
+    /** Reserva o hash do CPF para o uid */
+    async claimCpf(uid, cpf) {
+        const digits = (cpf || '').replace(/\D/g, '');
+        if (!digits || !uid) return;
+        const cpfHash = await sha256Hex(digits);
+        await setDoc(cpfIndexRef(cpfHash), {
+            uid,
+            createdAt: new Date().toISOString()
+        }, { merge: true });
     }
 };

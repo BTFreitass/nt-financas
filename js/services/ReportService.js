@@ -1,29 +1,18 @@
 /**
- * ReportService — geração de relatórios PDF usando jsPDF.
- * Requer que a CDN do jsPDF esteja carregada no HTML.
+ * ReportService — geração de relatórios PDF usando jsPDF (empacotado via npm/Vite).
  */
+import { jsPDF } from 'jspdf';
+import { DateUtils } from '../utils/DateUtils.js';
+import { isIncome, isExpense } from '../utils/sanitize.js';
 
-/** Formata valor BRL */
 const fmt = (v) => (v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 export const ReportService = {
-    /**
-     * Gera e descarrega um relatório PDF das transações no período indicado.
-     * @param {Array} transactions - todas as transações do utilizador
-     * @param {{ from: string, to: string }} period - período no formato 'YYYY-MM-DD'
-     * @param {string} userName - nome do utilizador para o cabeçalho
-     */
     generate(transactions, { from, to }, userName = '') {
-        if (typeof window.jspdf === 'undefined') {
-            alert('jsPDF não carregado. Verifica a ligação à internet.');
-            return;
-        }
-
-        const { jsPDF } = window.jspdf;
         const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
         /* ── Cabeçalho ── */
-        doc.setFillColor(99, 102, 241);       // indigo-500
+        doc.setFillColor(99, 102, 241);
         doc.rect(0, 0, 210, 28, 'F');
         doc.setTextColor(255, 255, 255);
         doc.setFontSize(18);
@@ -37,21 +26,20 @@ export const ReportService = {
         let y = 36;
         doc.setTextColor(30, 30, 30);
 
-        /* ── Filtra transações pelo período ── */
-        const filtered = transactions.filter(t => {
+        const filtered = (transactions || []).filter(t => {
             if (!t.monthKey) return false;
-            const m = t.monthKey;           // 'YYYY-MM'
-            const mFrom = from ? from.slice(0, 7) : '0000-00';
-            const mTo   = to   ? to.slice(0, 7)   : '9999-99';
-            return m >= mFrom && m <= mTo;
+            const d     = t.date || `${t.monthKey}-01`;
+            const dFrom = from || '0000-01-01';
+            const dTo   = to   || '9999-12-31';
+            return d >= dFrom && d <= dTo;
         });
 
         /* ── Resumo ── */
-        const income   = filtered.filter(t => t.category === 'Receita').reduce((s, t) => s + t.amount, 0);
-        const expenses = filtered.filter(t => t.category !== 'Receita').reduce((s, t) => s + t.amount, 0);
+        const income   = filtered.filter(isIncome).reduce((s, t) => s + t.amount, 0);
+        const expenses = filtered.filter(isExpense).reduce((s, t) => s + t.amount, 0);
         const balance  = income - expenses;
 
-        doc.setFillColor(248, 250, 252);     // slate-50
+        doc.setFillColor(248, 250, 252);
         doc.roundedRect(14, y, 182, 28, 3, 3, 'F');
         doc.setFontSize(8);
         doc.setFont('helvetica', 'bold');
@@ -74,7 +62,7 @@ export const ReportService = {
         y += 5;
 
         const cats = {};
-        filtered.filter(t => t.category !== 'Receita').forEach(t => {
+        filtered.filter(isExpense).forEach(t => {
             cats[t.category] = (cats[t.category] || 0) + t.amount;
         });
         const sortedCats = Object.entries(cats).sort((a, b) => b[1] - a[1]);
@@ -99,7 +87,6 @@ export const ReportService = {
         doc.text('TRANSAÇÕES', 14, y);
         y += 4;
 
-        /* Cabeçalho da tabela */
         doc.setFillColor(241, 245, 249);
         doc.rect(14, y, 182, 8, 'F');
         doc.setFontSize(7);
@@ -110,7 +97,6 @@ export const ReportService = {
         doc.text('VALOR', 196, y + 5.5, { align: 'right' });
         y += 10;
 
-        /* Linhas da tabela */
         doc.setFont('helvetica', 'normal');
         filtered.forEach((t, i) => {
             if (y > 272) { doc.addPage(); y = 20; }
@@ -124,8 +110,8 @@ export const ReportService = {
             doc.setTextColor(100, 116, 139);
             doc.text(t.category || '', 90, y + 1.5);
             doc.text(t.method   || '', 132, y + 1.5);
-            const isInc = t.category === 'Receita';
-            doc.setTextColor(isInc ? 16 : 239, isInc ? 185 : 68, isInc ? 129 : 68);
+            const inc = isIncome(t);
+            doc.setTextColor(inc ? 16 : 239, inc ? 185 : 68, inc ? 129 : 68);
             doc.text(fmt(t.amount), 196, y + 1.5, { align: 'right' });
             y += 7;
         });
@@ -136,23 +122,15 @@ export const ReportService = {
             doc.setPage(i);
             doc.setFontSize(7);
             doc.setTextColor(148, 163, 184);
-            doc.text(`NT Finanças · Relatório gerado em ${new Date().toLocaleDateString('pt-BR')}`, 14, 290);
+            doc.text(`NT Finanças · Relatório gerado em ${DateUtils.toBR(DateUtils.today())}`, 14, 290);
             doc.text(`Página ${i} de ${pages}`, 196, 290, { align: 'right' });
         }
 
-        /* ── Download ── */
         const filename = `ntfinancas_${from || 'inicio'}_${to || 'fim'}.pdf`;
         doc.save(filename);
     },
 
-    /**
-     * Formata data ISO (YYYY-MM-DD) para dd/mm/yyyy.
-     * @param {string} iso
-     * @returns {string}
-     */
     _fmtDate(iso) {
-        if (!iso) return '—';
-        const [y, m, d] = iso.split('-');
-        return `${d || '01'}/${m}/${y}`;
+        return DateUtils.toBR(iso);
     }
 };

@@ -1,9 +1,9 @@
 /**
- * AuthController — gere autenticação Firebase (email/pass, Google), ecrã de PIN,
- * perfil do utilizador, metas de gastos e métodos de pagamento personalizados.
+ * AuthController — autenticação Firebase (email/pass, Google), PIN com hash SHA-256,
+ * perfil, backup/restauração JSON/CSV, metas de gastos e gestão de métodos de pagamento.
  */
 import { auth } from '../firebase.js';
-import { DEFAULT_CATEGORIES, DEFAULT_METHODS } from '../config.js';
+import { DEFAULT_EXPENSE_CATEGORIES, DEFAULT_METHODS } from '../config.js';
 import { TransactionModel } from '../models/TransactionModel.js';
 import {
     signInWithEmailAndPassword,
@@ -20,24 +20,25 @@ import {
     updateEmail,
     updatePassword,
     reauthenticateWithCredential,
+    reauthenticateWithPopup,
     EmailAuthProvider,
     deleteUser
-} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-import { UserModel } from '../models/UserModel.js';
+} from 'firebase/auth';
+import { UserModel }  from '../models/UserModel.js';
 import { AdminModel } from '../models/AdminModel.js';
-import { LogModel } from '../models/LogModel.js';
-import { state } from '../state.js';
-import { ModalView } from '../views/ModalView.js';
+import { LogModel }   from '../models/LogModel.js';
+import { state }      from '../state.js';
+import { ModalView }  from '../views/ModalView.js';
 import { ExportUtils } from '../utils/ExportUtils.js';
+import { DateUtils }  from '../utils/DateUtils.js';
+import { esc, sha256Hex } from '../utils/sanitize.js';
 import { validateDoc, validateEmail, validatePhone, validateBirthdate } from '../services/validators.js';
 
-/** Formata input de CPF enquanto o utilizador digita: 000.000.000-00 */
 const maskCpf = (v) => v.replace(/\D/g, '').slice(0, 11)
     .replace(/(\d{3})(\d)/, '$1.$2')
     .replace(/(\d{3})(\d)/, '$1.$2')
     .replace(/(\d{3})(\d{1,2})$/, '$1-$2');
 
-/** Formata input de telefone enquanto o utilizador digita: (11) 99999-9999 */
 const maskPhone = (v) => {
     const d = v.replace(/\D/g, '').slice(0, 11);
     if (d.length <= 2)  return d.replace(/(\d{0,2})/, '($1');
@@ -47,23 +48,19 @@ const maskPhone = (v) => {
 };
 
 export class AuthController {
-    /**
-     * @param {{ onLogin: function, onLogout: function }} options
-     */
-    constructor({ onLogin, onLogout }) {
-        this.onLogin  = onLogin;
-        this.onLogout = onLogout;
-        this._profilePassword = "";
-        this._profileName     = "";
-        this._googleProvider  = new GoogleAuthProvider();
+    constructor({ onLogin, onLogout, onMethodsChange } = {}) {
+        this.onLogin         = onLogin;
+        this.onLogout        = onLogout;
+        this.onMethodsChange = onMethodsChange;
+        this._profilePinHash = '';
+        this._legacyPin      = '';
+        this._profileName    = '';
+        this._googleProvider = new GoogleAuthProvider();
     }
 
-    /** Inicializa autenticação, listeners e formulários */
     async init() {
-        // Garante persistência local mesmo após fechar o browser
         try { await setPersistence(auth, browserLocalPersistence); } catch (_) {}
 
-        // Lida com o resultado do redirect do Google (mobile / popup bloqueado)
         try {
             const result = await getRedirectResult(auth);
             if (result?.user) {
@@ -72,7 +69,7 @@ export class AuthController {
                 if (!prefs?.userName) {
                     const name = user.displayName || user.email?.split('@')[0] || 'Utilizador';
                     await UserModel.savePrefs(user.uid, {
-                        userName: name, appPassword: '', lgpdConsent: true,
+                        userName: name, appPassword: '', appPinHash: '', lgpdConsent: true,
                         createdAt: new Date().toISOString()
                     });
                 }
@@ -98,7 +95,6 @@ export class AuthController {
                 const idEl = document.getElementById('user-id-display');
                 if (idEl) idEl.innerText = `ID: ${user.uid.slice(0, 8)}`;
                 await this._loadProfile(user.uid);
-                // Regista/actualiza o utilizador no painel de admin
                 try {
                     await AdminModel.saveUser(user.uid, {
                         name:  state.userName || user.displayName || '',
@@ -106,8 +102,6 @@ export class AuthController {
                     });
                 } catch (_) {}
                 if (this.onLogin) this.onLogin(user);
-                // Log de login — evita duplicação quando o log já foi escrito
-                // por registo, Google popup ou Google redirect
                 if (!this._skipNextLoginLog) {
                     const method = user.providerData?.[0]?.providerId === 'google.com'
                         ? 'user_login_google' : 'user_login_email';
@@ -126,12 +120,10 @@ export class AuthController {
         });
     }
 
-    /** Marca ou remove o indicador visual de erro num campo */
     _toggleFieldError(id, isValid) {
         document.getElementById(id)?.classList.toggle('input-error', !isValid);
     }
 
-    /** Liga validação em tempo real (no blur, e durante input se já estiver inválido) a um campo */
     _bindFieldValidation(id, validatorFn) {
         const el = document.getElementById(id);
         if (!el) return;
@@ -140,7 +132,6 @@ export class AuthController {
         el.addEventListener('input', () => { if (el.classList.contains('input-error')) check(); });
     }
 
-    /** Liga máscara de input + validação em tempo real a um campo (ex: CPF, telefone) */
     _bindMaskAndValidation(id, maskFn, validatorFn) {
         const el = document.getElementById(id);
         if (!el) return;
@@ -151,14 +142,12 @@ export class AuthController {
         el.addEventListener('blur', () => this._toggleFieldError(id, validatorFn(el.value)));
     }
 
-    /** Limita os campos de data de nascimento até à data de hoje */
     _setupBirthdateLimits() {
-        const today = new Date().toISOString().slice(0, 10);
+        const today = DateUtils.today();
         document.getElementById('auth-birthdate')?.setAttribute('max', today);
         document.getElementById('profile-birthdate-input')?.setAttribute('max', today);
     }
 
-    /** Regista os listeners do formulário de login/registo */
     _bindAuthForm() {
         let authMode = 'login';
         const mainBtn   = document.getElementById('auth-main-btn');
@@ -166,24 +155,21 @@ export class AuthController {
         const nameGroup = document.getElementById('register-name-group');
         const lgpdGroup = document.getElementById('register-lgpd-group');
 
-        // Máscaras de CPF e telefone + validação em tempo real
         this._bindMaskAndValidation('auth-cpf', maskCpf, v => !!v.trim() && validateDoc(v).valid);
         this._bindMaskAndValidation('auth-phone', maskPhone, v => !v.trim() || validatePhone(v));
         this._bindFieldValidation('auth-birthdate', v => !!v && validateBirthdate(v));
         this._bindFieldValidation('auth-email', v => !v.trim() || validateEmail(v.trim()));
         this._bindFieldValidation('auth-password', v => !v || v.length >= 6);
 
-        // Botão "Ver Termos" abre modal com termos completos
         document.getElementById('btn-open-terms')?.addEventListener('click', () => {
             const termsText = document.querySelector('#register-lgpd-group .terms-text')?.innerHTML
                 || 'Consulte os Termos de Uso e Política de Privacidade no formulário de registo.';
             ModalView.openConfirmModal({
-                title: 'Termos de Uso e Política de Privacidade',
-                message: `<div class="text-xs text-slate-600 leading-relaxed max-h-80 overflow-y-auto pr-1">${termsText}</div>`,
+                title:        'Termos de Uso e Política de Privacidade',
+                htmlMessage:  `<div class="text-xs text-slate-600 leading-relaxed max-h-80 overflow-y-auto pr-1 text-left">${termsText}</div>`,
                 confirmLabel: 'Fechar',
                 confirmClass: 'w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl transition hover:bg-indigo-700',
-                onConfirm: () => {},
-                onCancel: null
+                onConfirm:    () => {}
             });
         });
 
@@ -191,7 +177,6 @@ export class AuthController {
             toggleBtn.onclick = () => {
                 authMode = authMode === 'login' ? 'register' : 'login';
                 const isLogin = authMode === 'login';
-
                 const title    = document.getElementById('auth-title');
                 const subtitle = document.getElementById('auth-subtitle');
                 if (title)    title.innerText    = isLogin ? 'NT Finanças' : 'Criar Conta';
@@ -202,8 +187,8 @@ export class AuthController {
                 toggleBtn.innerText = isLogin
                     ? 'Ainda não tens conta? Regista-te agora'
                     : 'Já tens conta? Entra aqui';
-                if (nameGroup) nameGroup.classList.toggle('hidden', isLogin);
-                if (lgpdGroup) lgpdGroup.classList.toggle('hidden', isLogin);
+                nameGroup?.classList.toggle('hidden', isLogin);
+                lgpdGroup?.classList.toggle('hidden', isLogin);
             };
         }
 
@@ -213,9 +198,7 @@ export class AuthController {
                 const password = document.getElementById('auth-password')?.value?.trim();
                 const name     = document.getElementById('auth-name')?.value?.trim();
 
-                if (!email || !password) {
-                    return ModalView.showToast('Por favor, preenche o e-mail e a palavra-passe.');
-                }
+                if (!email || !password) return ModalView.showToast('Por favor, preenche o e-mail e a palavra-passe.', 'error');
                 if (!validateEmail(email)) {
                     this._toggleFieldError('auth-email', false);
                     return ModalView.showToast('Indica um e-mail válido.', 'error');
@@ -223,7 +206,7 @@ export class AuthController {
 
                 let cpf = '', phone = '', birthdate = '';
                 if (authMode === 'register') {
-                    if (!name) return ModalView.showToast('Por favor, indica o teu nome.');
+                    if (!name) return ModalView.showToast('Por favor, indica o teu nome.', 'error');
                     if (password.length < 6) {
                         this._toggleFieldError('auth-password', false);
                         return ModalView.showToast('A palavra-passe deve ter pelo menos 6 caracteres.', 'error');
@@ -233,11 +216,7 @@ export class AuthController {
                     phone     = document.getElementById('auth-phone')?.value?.trim() || '';
                     birthdate = document.getElementById('auth-birthdate')?.value || '';
 
-                    if (!cpf) {
-                        this._toggleFieldError('auth-cpf', false);
-                        return ModalView.showToast('O CPF é obrigatório.', 'error');
-                    }
-                    if (!validateDoc(cpf).valid) {
+                    if (!cpf || !validateDoc(cpf).valid) {
                         this._toggleFieldError('auth-cpf', false);
                         return ModalView.showToast('CPF inválido. Verifica os dígitos.', 'error');
                     }
@@ -245,23 +224,18 @@ export class AuthController {
                         this._toggleFieldError('auth-phone', false);
                         return ModalView.showToast('Telefone inválido. Indica o DDD + número.', 'error');
                     }
-                    if (!birthdate) {
-                        this._toggleFieldError('auth-birthdate', false);
-                        return ModalView.showToast('A data de nascimento é obrigatória.', 'error');
-                    }
-                    if (!validateBirthdate(birthdate)) {
+                    if (!birthdate || !validateBirthdate(birthdate)) {
                         this._toggleFieldError('auth-birthdate', false);
                         return ModalView.showToast('Data de nascimento inválida.', 'error');
                     }
-
                     const lgpdChk = document.getElementById('lgpd-consent-check');
                     if (lgpdChk && !lgpdChk.checked) {
                         return ModalView.showToast('Aceita os termos de privacidade (LGPD) para continuar.', 'error');
                     }
                 }
 
-                mainBtn.disabled = true;
-                const original = mainBtn.innerText;
+                mainBtn.disabled  = true;
+                const original    = mainBtn.innerText;
                 mainBtn.innerText = 'A processar...';
 
                 try {
@@ -271,44 +245,39 @@ export class AuthController {
                         const cred = await createUserWithEmailAndPassword(auth, email, password);
                         this._skipNextLoginLog = true;
 
-                        // O registo de CPF só pode ser consultado depois de autenticar (regras Firestore).
-                        // Se já existir outra conta com o mesmo CPF, anula esta conta recém-criada.
-                        if (await AdminModel.isCpfTaken(cpf)) {
+                        if (await AdminModel.isCpfTaken(cpf, cred.user.uid)) {
                             await deleteUser(cred.user);
                             this._toggleFieldError('auth-cpf', false);
                             return ModalView.showToast('Este CPF já está associado a outra conta.', 'error');
                         }
 
                         await UserModel.savePrefs(cred.user.uid, {
-                            userName: name,
-                            appPassword: '',
-                            lgpdConsent: true,
+                            userName:      name,
+                            appPassword:   '',
+                            appPinHash:    '',
+                            lgpdConsent:   true,
                             lgpdConsentAt: new Date().toISOString(),
                             cpf,
                             phone,
                             birthdate,
-                            createdAt: new Date().toISOString()
+                            createdAt:     new Date().toISOString()
                         });
-                        // Regista o novo utilizador na coleção de admin
-                        try {
-                            await AdminModel.registerUser(cred.user.uid, { name, email, cpf });
-                        } catch (_) {}
-                        // Log de registo
+                        try { await AdminModel.registerUser(cred.user.uid, { name, email, cpf }); } catch (_) {}
                         LogModel.write('user_registered', cred.user.uid, { email, name });
-                        ModalView.showToast(`Bem-vindo, ${name}! Conta criada com sucesso!`);
+                        ModalView.showToast(`Bem-vindo, ${name}! Conta criada com sucesso!`, 'success');
                     }
                 } catch (err) {
                     console.error('Firebase Auth Error:', err.code, err.message);
                     const msgs = {
-                        'auth/invalid-credential'  : 'E-mail ou palavra-passe incorretos.',
-                        'auth/user-not-found'       : 'Utilizador não encontrado.',
-                        'auth/wrong-password'       : 'Palavra-passe incorreta.',
-                        'auth/email-already-in-use' : 'CPF já registado. Tenta fazer login.',
-                        'auth/weak-password'        : 'A senha precisa de pelo menos 6 caracteres.',
-                        'auth/invalid-email'        : 'Endereço de e-mail inválido.',
-                        'auth/too-many-requests'    : 'Muitas tentativas. Aguarda uns minutos.'
+                        'auth/invalid-credential':  'E-mail ou palavra-passe incorretos.',
+                        'auth/user-not-found':      'Utilizador não encontrado.',
+                        'auth/wrong-password':      'Palavra-passe incorreta.',
+                        'auth/email-already-in-use': 'Este e-mail já está registado. Tenta fazer login.',
+                        'auth/weak-password':       'A senha precisa de pelo menos 6 caracteres.',
+                        'auth/invalid-email':       'Endereço de e-mail inválido.',
+                        'auth/too-many-requests':   'Muitas tentativas. Aguarda uns minutos.'
                     };
-                    ModalView.showToast(msgs[err.code] || 'Erro: ' + (err.code || err.message));
+                    ModalView.showToast(msgs[err.code] || 'Erro: ' + (err.code || err.message), 'error');
                 } finally {
                     mainBtn.disabled  = false;
                     mainBtn.innerText = original;
@@ -321,7 +290,6 @@ export class AuthController {
         });
     }
 
-    /** Regista o listener do botão de login com Google */
     _bindGoogleLogin() {
         const btn = document.getElementById('auth-google-btn');
         if (!btn) return;
@@ -335,9 +303,7 @@ export class AuthController {
                 if (!prefs?.userName) {
                     const name = user.displayName || user.email?.split('@')[0] || 'Utilizador';
                     await UserModel.savePrefs(user.uid, {
-                        userName: name,
-                        appPassword: '',
-                        lgpdConsent: true,
+                        userName: name, appPassword: '', appPinHash: '', lgpdConsent: true,
                         createdAt: new Date().toISOString()
                     });
                     ModalView.showToast(`Bem-vindo, ${name}!`, 'success');
@@ -348,16 +314,12 @@ export class AuthController {
                 });
             } catch (err) {
                 if (err.code === 'auth/popup-blocked' || err.code === 'auth/popup-cancelled') {
-                    // Fallback para redirect em ambientes que bloqueiam popups (mobile/Safari)
-                    try {
-                        await signInWithRedirect(auth, this._googleProvider);
-                    } catch (_) {}
+                    try { await signInWithRedirect(auth, this._googleProvider); } catch (_) {}
                 } else if (err.code !== 'auth/popup-closed-by-user') {
                     ModalView.showToast('Erro no login com Google: ' + (err.message || err.code), 'error');
                     btn.disabled  = false;
                     btn.innerText = 'Continuar com Google';
                 }
-                // Se redirect iniciado, o btn fica disabled (página vai recarregar)
                 return;
             }
             btn.disabled  = false;
@@ -365,7 +327,6 @@ export class AuthController {
         };
     }
 
-    /** Regista o listener do link "Esqueci a palavra-passe" */
     _bindForgotPassword() {
         const link = document.getElementById('auth-forgot-password');
         if (!link) return;
@@ -380,24 +341,34 @@ export class AuthController {
                 ModalView.showToast('E-mail de recuperação enviado! Verifica a caixa de entrada.', 'success');
             } catch (err) {
                 const msgs = {
-                    'auth/user-not-found' : 'Não existe conta com este e-mail.',
-                    'auth/invalid-email'  : 'E-mail inválido.',
+                    'auth/user-not-found': 'Não existe conta com este e-mail.',
+                    'auth/invalid-email':  'E-mail inválido.'
                 };
                 ModalView.showToast(msgs[err.code] || 'Erro: ' + err.message, 'error');
             }
         };
     }
 
-    /** Regista os listeners do ecrã de bloqueio por PIN */
     _bindLockScreen() {
         const unlockBtn = document.getElementById('unlock-btn');
         if (unlockBtn) {
-            unlockBtn.onclick = () => {
+            unlockBtn.onclick = async () => {
                 const inputEl = document.getElementById('lock-password-input');
-                if (inputEl?.value === this._profilePassword) {
+                const val     = inputEl?.value || '';
+                const hashed  = await sha256Hex(val);
+
+                if ((this._profilePinHash && hashed === this._profilePinHash) ||
+                    (this._legacyPin && val === this._legacyPin)) {
+                    // Migra PIN legado para SHA-256
+                    if (this._legacyPin && !this._profilePinHash && state.currentUser) {
+                        await UserModel.savePrefs(state.currentUser.uid, { appPinHash: hashed, appPassword: '' }).catch(() => {});
+                        this._profilePinHash = hashed;
+                        this._legacyPin = '';
+                    }
+                    if (inputEl) inputEl.value = '';
                     this._showMainApp();
                 } else {
-                    ModalView.showToast('PIN incorreto!');
+                    ModalView.showToast('PIN incorreto!', 'error');
                     if (inputEl) inputEl.value = '';
                 }
             };
@@ -410,24 +381,75 @@ export class AuthController {
         const forgotBtn = document.getElementById('forgot-pin-btn');
         if (forgotBtn) {
             forgotBtn.onclick = async () => {
-                if (!state.currentUser) return;
-                await UserModel.savePrefs(state.currentUser.uid, { appPassword: '' });
-                this._profilePassword = '';
-                ModalView.showToast('PIN removido.');
-                this._showMainApp();
+                const user = state.currentUser;
+                if (!user) return;
+                const isPasswordUser = user.providerData?.some(p => p.providerId === 'password');
+
+                if (isPasswordUser) {
+                    ModalView.openConfirmModal({
+                        title: 'Remover PIN de Segurança',
+                        htmlMessage: `
+                            <p class="text-xs text-slate-500 mb-3">Confirma a palavra-passe da tua conta para remover o PIN:</p>
+                            <input type="password" id="reauth-pin-pass" placeholder="Palavra-passe da conta"
+                                class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none">`,
+                        confirmLabel: 'Confirmar e Remover PIN',
+                        confirmClass: 'w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl transition hover:bg-indigo-700',
+                        onConfirm: async () => {
+                            const pwd = document.getElementById('reauth-pin-pass')?.value || '';
+                            try {
+                                const cred = EmailAuthProvider.credential(user.email, pwd);
+                                await reauthenticateWithCredential(user, cred);
+                                await UserModel.savePrefs(user.uid, { appPinHash: '', appPassword: '' });
+                                this._profilePinHash = '';
+                                this._legacyPin = '';
+                                ModalView.showToast('PIN removido com segurança.', 'success');
+                                this._showMainApp();
+                            } catch {
+                                ModalView.showToast('Palavra-passe incorreta.', 'error');
+                            }
+                        }
+                    });
+                } else {
+                    try {
+                        await reauthenticateWithPopup(user, this._googleProvider);
+                        await UserModel.savePrefs(user.uid, { appPinHash: '', appPassword: '' });
+                        this._profilePinHash = '';
+                        this._legacyPin = '';
+                        ModalView.showToast('PIN removido com segurança.', 'success');
+                        this._showMainApp();
+                    } catch {
+                        ModalView.showToast('Reautenticação cancelada ou falhou.', 'error');
+                    }
+                }
             };
         }
     }
 
-    /** Regista o listener do botão de avatar que abre o perfil */
     _bindProfileModal() {
-        const openBtn = document.getElementById('nav-avatar');
-        if (openBtn) openBtn.onclick = () => this.openProfileModal();
+        document.getElementById('nav-avatar')?.addEventListener('click', () => this.openProfileModal());
+        document.getElementById('btn-save-profile')?.addEventListener('click', () => this.saveProfile());
+        document.getElementById('btn-logout')?.addEventListener('click', () => this.logout());
+        document.getElementById('btn-export-json')?.addEventListener('click', () => ExportUtils.exportDatabaseToJson());
+        document.getElementById('btn-export-csv')?.addEventListener('click', () => {
+            ExportUtils.exportTransactionsToCSV(state.transactions, 'ntfinancas_completo');
+            ModalView.showToast('CSV exportado!', 'success');
+        });
 
-        const exportBtn = document.getElementById('btn-export-json');
-        if (exportBtn) exportBtn.onclick = () => ExportUtils.exportDatabaseToJson();
+        const importInput = document.getElementById('import-json-file');
+        document.getElementById('btn-import-json')?.addEventListener('click', () => importInput?.click());
+        importInput?.addEventListener('change', async () => {
+            const file = importInput.files?.[0];
+            if (!file) return;
+            try {
+                const res = await ExportUtils.importDatabaseFromJson(file);
+                ModalView.showToast(`Backup restaurado: ${res.transactions} transações, ${res.clients} clientes, ${res.cards} cartões!`, 'success');
+            } catch (err) {
+                ModalView.showToast(err.message || 'Erro ao restaurar backup.', 'error');
+            } finally {
+                importInput.value = '';
+            }
+        });
 
-        // Máscaras de CPF e telefone + validação em tempo real
         this._bindMaskAndValidation('profile-cpf-input', maskCpf, v => !!v.trim() && validateDoc(v).valid);
         this._bindMaskAndValidation('profile-phone-input', maskPhone, v => !v.trim() || validatePhone(v));
         this._bindFieldValidation('profile-birthdate-input', v => !!v && validateBirthdate(v));
@@ -435,49 +457,37 @@ export class AuthController {
         this._bindFieldValidation('profile-newpass-input', v => !v || v.length >= 6);
     }
 
-    /**
-     * Regista os listeners do formulário de metas na sidebar (sempre visível).
-     * Chamado uma única vez a partir de init().
-     */
     _bindSidebarBudgetForm() {
-        const addBudgetBtn = document.getElementById('btn-add-budget');
-        if (addBudgetBtn) {
-            addBudgetBtn.addEventListener('click', () => this._addBudgetGoal());
-        }
+        document.getElementById('btn-add-budget')?.addEventListener('click', () => this._addBudgetGoal());
         document.getElementById('budget-amount-input')?.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') this._addBudgetGoal();
         });
     }
 
-    /**
-     * Carrega as preferências do utilizador do Firestore e actualiza o estado global.
-     * @param {string} uid
-     */
     async _loadProfile(uid) {
         try {
             const prefs = await UserModel.getPrefs(uid);
-            this._profilePassword  = prefs?.appPassword      || '';
-            this._profileName      = prefs?.userName         || '';
-            this._profileCpf       = prefs?.cpf              || '';
-            this._profilePhone     = prefs?.phone            || '';
-            this._profileBirthdate = prefs?.birthdate         || '';
+            this._profilePinHash     = prefs?.appPinHash         || '';
+            this._legacyPin          = prefs?.appPassword        || '';
+            this._profileName        = prefs?.userName           || '';
+            this._profileCpf         = prefs?.cpf                || '';
+            this._profilePhone       = prefs?.phone              || '';
+            this._profileBirthdate   = prefs?.birthdate          || '';
             state.sharedSpaceId      = prefs?.sharedSpaceId      || null;
             state.budgets            = prefs?.budgets            || {};
             state.customCategories   = prefs?.customCategories   || [];
             state.customMethods      = prefs?.customMethods      || [];
             state.customMethodsOrder = prefs?.customMethodsOrder || [];
-            state.userName         = this._profileName;
+            state.userName           = this._profileName;
 
             this._updateAvatarUI(this._profileName);
-
             const lockName = document.getElementById('lock-user-name');
             if (lockName) lockName.innerText = this._profileName || 'Olá!';
 
-            // Inicializa widgets da sidebar que dependem do perfil
             this._renderBudgetGoals();
             this._updateSharedSpaceUI();
 
-            if (this._profilePassword) {
+            if (this._profilePinHash || this._legacyPin) {
                 document.getElementById('app-lock-screen')?.classList.remove('hidden');
                 document.getElementById('main-interface')?.classList.add('hidden');
                 setTimeout(() => document.getElementById('lock-password-input')?.focus(), 100);
@@ -490,65 +500,41 @@ export class AuthController {
         }
     }
 
-    /** Mostra a interface principal e oculta o ecrã de bloqueio */
     _showMainApp() {
         document.getElementById('app-lock-screen')?.classList.add('hidden');
         document.getElementById('main-interface')?.classList.remove('hidden');
         document.getElementById('app-content')?.classList.remove('opacity-0', 'pointer-events-none');
     }
 
-    /**
-     * Actualiza o avatar, nome e saudação na navbar.
-     * @param {string} name
-     */
     _updateAvatarUI(name) {
         const initial = (name || 'U').charAt(0).toUpperCase();
-        const avatar  = document.getElementById('nav-avatar');
-        const navName = document.getElementById('nav-user-name');
-        const lockAv  = document.getElementById('lock-avatar-circle');
-        const greet   = document.getElementById('welcome-greeting');
-
-        if (avatar)  avatar.innerText  = initial;
-        if (navName) navName.innerText = name ? `Olá, ${name.split(' ')[0]}` : 'Utilizador';
-        if (lockAv)  lockAv.innerText  = initial;
-        if (greet)   greet.innerText   = name ? `Bem-vindo de volta, ${name.split(' ')[0]}! 👋` : '';
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+        set('nav-avatar', initial);
+        set('nav-user-name', name ? `Olá, ${name.split(' ')[0]}` : 'Utilizador');
+        set('lock-avatar-circle', initial);
+        set('welcome-greeting', name ? `Bem-vindo de volta, ${name.split(' ')[0]}! 👋` : '');
     }
 
-    /** Abre o modal de perfil e preenche todos os campos com os dados actuais */
     openProfileModal() {
-        const nameEl     = document.getElementById('profile-name-input');
-        const passEl     = document.getElementById('profile-pass-input');
-        const cpfEl      = document.getElementById('profile-cpf-input');
-        const phoneEl    = document.getElementById('profile-phone-input');
-        const bdateEl    = document.getElementById('profile-birthdate-input');
-        const emailEl    = document.getElementById('profile-email-input');
-        const newPassEl  = document.getElementById('profile-newpass-input');
-        const currPassEl = document.getElementById('profile-currentpass-input');
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        set('profile-name-input', this._profileName || '');
+        set('profile-pass-input', '');
+        set('profile-cpf-input', this._profileCpf || '');
+        set('profile-phone-input', this._profilePhone || '');
+        set('profile-birthdate-input', this._profileBirthdate || '');
+        set('profile-email-input', state.currentUser?.email || '');
+        set('profile-newpass-input', '');
+        set('profile-currentpass-input', '');
 
-        if (nameEl)     nameEl.value     = this._profileName || '';
-        if (passEl)     passEl.value     = this._profilePassword || '';
-        if (cpfEl)      cpfEl.value      = this._profileCpf || '';
-        if (phoneEl)    phoneEl.value    = this._profilePhone || '';
-        if (bdateEl)    bdateEl.value    = this._profileBirthdate || '';
-        if (emailEl)    emailEl.value    = state.currentUser?.email || '';
-        if (newPassEl)  newPassEl.value  = '';
-        if (currPassEl) currPassEl.value = '';
-
-        // Remove indicadores de erro de uma sessão anterior
         ['profile-cpf-input', 'profile-phone-input', 'profile-birthdate-input',
          'profile-email-input', 'profile-newpass-input', 'profile-currentpass-input']
             .forEach(id => this._toggleFieldError(id, true));
 
         this._updateSharedSpaceUI();
         this._renderBudgetGoals();
-
         document.getElementById('profile-modal')?.classList.remove('hidden');
     }
 
-    /**
-     * Expõe renderização da lista de métodos — usado pelo modal unificado de Categorias & Métodos.
-     * Garante que o listener de adicionar método está registado.
-     */
     _renderMethodsList() {
         this.__renderMethodsListInternal();
         const addMethodBtn = document.getElementById('btn-add-method');
@@ -561,13 +547,11 @@ export class AuthController {
         }
     }
 
-    /** Actualiza a secção de espaço partilhado no modal de perfil */
     _updateSharedSpaceUI() {
         const spaceInfo = document.getElementById('shared-space-info');
         const spaceCode = document.getElementById('shared-space-code');
         const createBtn = document.getElementById('btn-create-space');
         const joinSect  = document.getElementById('join-space-section');
-
         if (state.sharedSpaceId) {
             spaceInfo?.classList.remove('hidden');
             if (spaceCode) spaceCode.innerText = state.sharedSpaceId;
@@ -580,13 +564,12 @@ export class AuthController {
         }
     }
 
-    /** Guarda as alterações do perfil no Firestore (e e-mail/senha no Firebase Auth) */
     async saveProfile() {
         const user = state.currentUser;
         if (!user) return;
 
         const name      = document.getElementById('profile-name-input')?.value?.trim() || this._profileName || 'Utilizador';
-        const pin       = document.getElementById('profile-pass-input')?.value?.trim() || '';
+        const newPin    = document.getElementById('profile-pass-input')?.value?.trim() || '';
         const cpf       = document.getElementById('profile-cpf-input')?.value?.trim() || '';
         const phone     = document.getElementById('profile-phone-input')?.value?.trim() || '';
         const birthdate = document.getElementById('profile-birthdate-input')?.value || '';
@@ -594,25 +577,16 @@ export class AuthController {
         const newPass   = document.getElementById('profile-newpass-input')?.value?.trim() || '';
         const currPass  = document.getElementById('profile-currentpass-input')?.value?.trim() || '';
 
-        // ── Validações ──
         if (!name) return ModalView.showToast('O nome não pode estar vazio.', 'error');
-        if (!cpf) {
-            this._toggleFieldError('profile-cpf-input', false);
-            return ModalView.showToast('O CPF é obrigatório.', 'error');
-        }
-        if (!validateDoc(cpf).valid) {
+        if (cpf && !validateDoc(cpf).valid) {
             this._toggleFieldError('profile-cpf-input', false);
             return ModalView.showToast('CPF inválido. Verifica os dígitos.', 'error');
         }
         if (phone && !validatePhone(phone)) {
             this._toggleFieldError('profile-phone-input', false);
-            return ModalView.showToast('Telefone inválido. Indica o DDD + número.', 'error');
+            return ModalView.showToast('Telefone inválido.', 'error');
         }
-        if (!birthdate) {
-            this._toggleFieldError('profile-birthdate-input', false);
-            return ModalView.showToast('A data de nascimento é obrigatória.', 'error');
-        }
-        if (!validateBirthdate(birthdate)) {
+        if (birthdate && !validateBirthdate(birthdate)) {
             this._toggleFieldError('profile-birthdate-input', false);
             return ModalView.showToast('Data de nascimento inválida.', 'error');
         }
@@ -625,8 +599,7 @@ export class AuthController {
             return ModalView.showToast('A nova palavra-passe deve ter pelo menos 6 caracteres.', 'error');
         }
 
-        // ── Alterações sensíveis (e-mail / palavra-passe) exigem reautenticação ──
-        const emailChanged    = email !== (user.email || '');
+        const emailChanged     = email !== (user.email || '');
         const passwordProvider = user.providerData?.some(p => p.providerId === 'password');
 
         if (emailChanged || newPass) {
@@ -648,17 +621,10 @@ export class AuthController {
                 if (emailChanged) await updateEmail(user, email);
                 if (newPass)      await updatePassword(user, newPass);
             } catch (err) {
-                const msgs = {
-                    'auth/email-already-in-use' : 'Este e-mail já está em uso por outra conta.',
-                    'auth/invalid-email'        : 'E-mail inválido.',
-                    'auth/requires-recent-login': 'Por segurança, sai e entra novamente antes de alterar estes dados.',
-                    'auth/weak-password'        : 'A nova palavra-passe é demasiado fraca.'
-                };
-                return ModalView.showToast(msgs[err.code] || 'Erro: ' + (err.code || err.message), 'error');
+                return ModalView.showToast('Erro ao atualizar credenciais: ' + (err.code || err.message), 'error');
             }
         }
 
-        // Lê edições inline das metas (inputs com data-budget-edit)
         document.querySelectorAll('[data-budget-edit]').forEach(inp => {
             const cat = inp.dataset.budgetEdit;
             const val = parseFloat(inp.value);
@@ -666,22 +632,28 @@ export class AuthController {
             else delete state.budgets[cat];
         });
 
-        await UserModel.savePrefs(user.uid, {
-            userName:          name,
-            appPassword:       pin,
+        const prefsPayload = {
+            userName:           name,
             cpf,
             phone,
             birthdate,
-            budgets:           state.budgets,
-            customCategories:  state.customCategories,
-            customMethods:     state.customMethods,
+            budgets:            state.budgets,
+            customCategories:   state.customCategories,
+            customMethods:      state.customMethods,
             customMethodsOrder: state.customMethodsOrder
-        });
+        };
 
-        // Actualiza o registo de admin com os dados mais recentes
+        if (newPin) {
+            const pinHash = await sha256Hex(newPin);
+            prefsPayload.appPinHash  = pinHash;
+            prefsPayload.appPassword = '';
+            this._profilePinHash = pinHash;
+            this._legacyPin      = '';
+        }
+
+        await UserModel.savePrefs(user.uid, prefsPayload);
         try { await AdminModel.saveUser(user.uid, { name, email, cpf }); } catch (_) {}
 
-        this._profilePassword  = pin;
         this._profileName      = name;
         this._profileCpf       = cpf;
         this._profilePhone     = phone;
@@ -689,17 +661,10 @@ export class AuthController {
         state.userName         = name;
         this._updateAvatarUI(name);
 
-        // Limpa campos sensíveis após guardar
-        const newPassEl  = document.getElementById('profile-newpass-input');
-        const currPassEl = document.getElementById('profile-currentpass-input');
-        if (newPassEl)  newPassEl.value  = '';
-        if (currPassEl) currPassEl.value = '';
-
-        ModalView.showToast('Perfil guardado com sucesso!');
+        ModalView.showToast('Perfil guardado com sucesso!', 'success');
         document.getElementById('profile-modal')?.classList.add('hidden');
     }
 
-    /** Renderiza a lista dinâmica de metas de gastos no modal de perfil */
     _renderBudgetGoals() {
         const container = document.getElementById('budget-goals-list');
         if (!container) return;
@@ -710,118 +675,89 @@ export class AuthController {
         } else {
             container.innerHTML = entries.map(([cat, val]) => `
                 <div class="flex items-center gap-2 mb-2">
-                    <span class="flex-1 text-sm font-medium text-slate-700 truncate">${cat}</span>
-                    <input type="number" data-budget-edit="${cat}" value="${val}" min="1"
+                    <span class="flex-1 text-sm font-medium text-slate-700 truncate">${esc(cat)}</span>
+                    <input type="number" data-budget-edit="${esc(cat)}" value="${val}" min="1"
                         class="w-28 p-2 bg-slate-50 border border-slate-200 rounded-xl text-sm text-right outline-none focus:ring-2 focus:ring-indigo-300">
                     <span class="text-[10px] text-slate-400 shrink-0">R$/mês</span>
-                    <button data-budget-delete="${cat}" class="text-slate-300 hover:text-rose-500 transition-colors font-bold px-1 shrink-0">✕</button>
-                </div>
-            `).join('');
+                    <button data-budget-delete="${esc(cat)}" class="text-slate-300 hover:text-rose-500 transition-colors font-bold px-1 shrink-0">✕</button>
+                </div>`).join('');
 
             container.querySelectorAll('[data-budget-delete]').forEach(btn => {
                 btn.addEventListener('click', async () => {
                     delete state.budgets[btn.dataset.budgetDelete];
                     this._renderBudgetGoals();
-                    const uid = state.currentUser?.uid;
-                    if (uid) {
-                        try { await UserModel.savePrefs(uid, { budgets: state.budgets }); } catch (_) {}
-                    }
+                    if (state.currentUser?.uid) await UserModel.savePrefs(state.currentUser.uid, { budgets: state.budgets }).catch(() => {});
                 });
             });
 
-            // Auto-guarda quando o utilizador edita um valor de meta inline na sidebar
             container.querySelectorAll('[data-budget-edit]').forEach(inp => {
                 inp.addEventListener('change', async () => {
                     const cat = inp.dataset.budgetEdit;
                     const val = parseFloat(inp.value);
                     if (val > 0) state.budgets[cat] = val;
                     else delete state.budgets[cat];
-                    const uid = state.currentUser?.uid;
-                    if (uid) {
-                        try { await UserModel.savePrefs(uid, { budgets: state.budgets }); } catch (_) {}
-                    }
+                    if (state.currentUser?.uid) await UserModel.savePrefs(state.currentUser.uid, { budgets: state.budgets }).catch(() => {});
                 });
             });
         }
 
-        // Popula o select com categorias ainda sem meta (exceto Receita)
-        const sel  = document.getElementById('budget-cat-select');
+        const sel = document.getElementById('budget-cat-select');
         if (!sel) return;
-        const all  = [...DEFAULT_CATEGORIES, ...state.customCategories].filter(c => c !== 'Receita');
+        const all  = [...DEFAULT_EXPENSE_CATEGORIES, ...state.customCategories];
         const used = Object.keys(state.budgets || {});
         const free = all.filter(c => !used.includes(c));
         sel.innerHTML = free.length
-            ? free.map(c => `<option value="${c}">${c}</option>`).join('')
+            ? free.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')
             : `<option value="" disabled selected>Todas as categorias já têm meta</option>`;
     }
 
-    /**
-     * Adiciona uma nova meta a partir dos campos do formulário de metas.
-     * Auto-guarda no Firestore para que a sidebar funcione sem abrir o modal de perfil.
-     */
     async _addBudgetGoal() {
         const cat = document.getElementById('budget-cat-select')?.value;
         const val = parseFloat(document.getElementById('budget-amount-input')?.value);
-        if (!cat) { ModalView.showToast('Seleciona uma categoria.', 'error'); return; }
-        if (!val || val <= 0) { ModalView.showToast('Define um valor maior que zero.', 'error'); return; }
+        if (!cat)            { ModalView.showToast('Seleciona uma categoria.', 'error'); return; }
+        if (!val || val <= 0){ ModalView.showToast('Define um valor maior que zero.', 'error'); return; }
         state.budgets = { ...state.budgets, [cat]: val };
         const input = document.getElementById('budget-amount-input');
         if (input) input.value = '';
         this._renderBudgetGoals();
-        const uid = state.currentUser?.uid;
-        if (uid) {
-            try { await UserModel.savePrefs(uid, { budgets: state.budgets }); } catch (_) {}
+        if (state.currentUser?.uid) {
+            await UserModel.savePrefs(state.currentUser.uid, { budgets: state.budgets }).catch(() => {});
         }
     }
 
-    /**
-     * Renderiza a lista completa de métodos de pagamento (padrão + personalizados).
-     * Com ordenação (↑↓), edição inline, edição em massa e exclusão com validação.
-     */
     __renderMethodsListInternal() {
         const container = document.getElementById('methods-list');
         if (!container) return;
 
-        // Ordem preferida: state.customMethodsOrder define posições de TODOS os métodos
         const allMethods = [...DEFAULT_METHODS, ...state.customMethods];
         const order      = state.customMethodsOrder || [];
-
-        // Aplica ordem preferida
-        const ordered = [...allMethods].sort((a, b) => {
-            const ia = order.indexOf(a);
-            const ib = order.indexOf(b);
+        const ordered    = [...allMethods].sort((a, b) => {
+            const ia = order.indexOf(a), ib = order.indexOf(b);
             if (ia === -1 && ib === -1) return allMethods.indexOf(a) - allMethods.indexOf(b);
             if (ia === -1) return 1;
             if (ib === -1) return -1;
             return ia - ib;
         });
 
-        if (!ordered.length) {
-            container.innerHTML = `<p class="text-xs text-slate-400 italic text-center py-2">Sem métodos.</p>`;
-            return;
-        }
-
         container.innerHTML = ordered.map((m, i) => {
             const isDefault = DEFAULT_METHODS.includes(m);
             return `
-            <div class="flex items-center gap-2 bg-slate-50 rounded-xl px-3 py-2.5 mb-2 group" data-method-name="${this._escAttr(m)}">
+            <div class="flex items-center gap-2 bg-slate-50 rounded-xl px-3 py-2.5 mb-2 group" data-method-name="${esc(m)}">
                 <div class="flex flex-col gap-0.5 shrink-0">
                     <button data-method-up="${i}" title="Subir" class="text-slate-300 hover:text-slate-600 transition leading-none text-xs ${i === 0 ? 'invisible' : ''}">▲</button>
                     <button data-method-down="${i}" title="Descer" class="text-slate-300 hover:text-slate-600 transition leading-none text-xs ${i === ordered.length - 1 ? 'invisible' : ''}">▼</button>
                 </div>
-                <span class="method-label flex-1 text-sm font-medium text-slate-700 truncate">${m}</span>
-                <input type="text" class="method-edit-input hidden flex-1 p-1.5 text-sm bg-white border border-indigo-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-300" value="${this._escAttr(m)}">
+                <span class="method-label flex-1 text-sm font-medium text-slate-700 truncate">${esc(m)}</span>
+                <input type="text" class="method-edit-input hidden flex-1 p-1.5 text-sm bg-white border border-indigo-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-300" value="${esc(m)}">
                 ${isDefault
                     ? `<span class="text-[9px] font-bold text-slate-400 uppercase border border-slate-200 rounded px-1.5 py-0.5 shrink-0">Padrão</span>`
                     : `
                     <button class="method-edit-btn shrink-0 text-slate-300 hover:text-indigo-500 transition text-sm px-1" title="Editar">✎</button>
                     <button class="method-save-btn hidden shrink-0 px-2 py-1 bg-indigo-600 text-white text-xs font-bold rounded-lg hover:bg-indigo-700 transition">OK</button>
-                    <button data-method-delete="${this._escAttr(m)}" class="shrink-0 text-slate-300 hover:text-rose-500 transition font-bold text-sm px-1" title="Excluir">✕</button>`
-                }
+                    <button data-method-delete="${esc(m)}" class="shrink-0 text-slate-300 hover:text-rose-500 transition font-bold text-sm px-1" title="Excluir">✕</button>`}
             </div>`;
         }).join('');
 
-        /* ─ Reordenar ─ */
         const reorder = (fromIdx, toIdx) => {
             if (toIdx < 0 || toIdx >= ordered.length) return;
             const newOrder = [...ordered];
@@ -829,23 +765,23 @@ export class AuthController {
             state.customMethodsOrder = newOrder;
             this._saveMethodsOrder();
             this._renderMethodsList();
+            if (this.onMethodsChange) this.onMethodsChange();
         };
 
         container.querySelectorAll('[data-method-up]').forEach(btn => {
-            btn.addEventListener('click', () => reorder(parseInt(btn.dataset.methodUp), parseInt(btn.dataset.methodUp) - 1));
+            btn.addEventListener('click', () => reorder(parseInt(btn.dataset.methodUp, 10), parseInt(btn.dataset.methodUp, 10) - 1));
         });
         container.querySelectorAll('[data-method-down]').forEach(btn => {
-            btn.addEventListener('click', () => reorder(parseInt(btn.dataset.methodDown), parseInt(btn.dataset.methodDown) + 1));
+            btn.addEventListener('click', () => reorder(parseInt(btn.dataset.methodDown, 10), parseInt(btn.dataset.methodDown, 10) + 1));
         });
 
-        /* ─ Edição inline ─ */
         container.querySelectorAll('[data-method-name]').forEach(row => {
-            const oldName   = row.dataset.methodName;
-            if (DEFAULT_METHODS.includes(oldName)) return; // padrões não são editáveis
-            const label     = row.querySelector('.method-label');
-            const input     = row.querySelector('.method-edit-input');
-            const editBtn   = row.querySelector('.method-edit-btn');
-            const saveBtn   = row.querySelector('.method-save-btn');
+            const oldName = row.dataset.methodName;
+            if (DEFAULT_METHODS.includes(oldName)) return;
+            const label   = row.querySelector('.method-label');
+            const input   = row.querySelector('.method-edit-input');
+            const editBtn = row.querySelector('.method-edit-btn');
+            const saveBtn = row.querySelector('.method-save-btn');
             if (!editBtn || !saveBtn) return;
 
             editBtn.addEventListener('click', () => {
@@ -860,37 +796,31 @@ export class AuthController {
                 const newName = input.value.trim();
                 if (!newName) { ModalView.showToast('O nome não pode estar vazio.', 'error'); return; }
                 if (newName.toLowerCase() === oldName.toLowerCase()) {
-                    // Sem mudança
-                    label.classList.remove('hidden');
-                    editBtn.classList.remove('hidden');
-                    input.classList.add('hidden');
-                    saveBtn.classList.add('hidden');
+                    label.classList.remove('hidden'); editBtn.classList.remove('hidden');
+                    input.classList.add('hidden');    saveBtn.classList.add('hidden');
                     return;
                 }
                 const all = [...DEFAULT_METHODS, ...state.customMethods];
                 if (all.some(m => m.toLowerCase() === newName.toLowerCase() && m !== oldName)) {
                     ModalView.showToast('Já existe um método com esse nome.', 'error'); return;
                 }
-                // Conta transações afectadas
                 const affected = state.transactions.filter(t => t.method === oldName).length;
                 const proceed  = await this._confirmMethodRename(oldName, newName, affected);
                 if (!proceed) return;
 
-                // Actualiza estado
                 state.customMethods = state.customMethods.map(m => m === oldName ? newName : m);
                 if (state.customMethodsOrder) {
                     state.customMethodsOrder = state.customMethodsOrder.map(m => m === oldName ? newName : m);
                 }
-                // Actualiza transações históricas (batch)
-                if (affected > 0 && proceed === 'all') {
-                    await this._bulkUpdateMethod(oldName, newName);
+                if (affected > 0 && proceed === 'all') await this._bulkUpdateMethod(oldName, newName);
+                if (state.currentUser?.uid) {
+                    await UserModel.savePrefs(state.currentUser.uid, {
+                        customMethods:      state.customMethods,
+                        customMethodsOrder: state.customMethodsOrder
+                    });
                 }
-                const uid = state.currentUser?.uid;
-                if (uid) await UserModel.savePrefs(uid, {
-                    customMethods:      state.customMethods,
-                    customMethodsOrder: state.customMethodsOrder
-                });
                 this._renderMethodsList();
+                if (this.onMethodsChange) this.onMethodsChange();
                 ModalView.showToast(`Método renomeado para "${newName}".`, 'success');
             };
 
@@ -898,29 +828,28 @@ export class AuthController {
             input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSave(); });
         });
 
-        /* ─ Exclusão com validação ─ */
         container.querySelectorAll('[data-method-delete]').forEach(btn => {
             btn.addEventListener('click', async () => {
                 const name     = btn.dataset.methodDelete;
                 const affected = state.transactions.filter(t => t.method === name).length;
-
                 if (affected > 0) {
-                    // Migração obrigatória
                     await this._confirmMethodMigration(name, affected);
                 } else {
                     ModalView.openConfirmModal({
                         title:        'Excluir Método',
-                        message:      `Excluir o método <strong>"${name}"</strong>? Nenhuma transação está vinculada.`,
+                        htmlMessage:  `Excluir o método <strong>"${esc(name)}"</strong>? Nenhuma transação está vinculada.`,
                         confirmLabel: 'Sim, excluir',
-                        onConfirm:    async () => {
+                        onConfirm: async () => {
                             state.customMethods      = state.customMethods.filter(m => m !== name);
                             state.customMethodsOrder = (state.customMethodsOrder || []).filter(m => m !== name);
-                            const uid = state.currentUser?.uid;
-                            if (uid) await UserModel.savePrefs(uid, {
-                                customMethods:      state.customMethods,
-                                customMethodsOrder: state.customMethodsOrder
-                            });
+                            if (state.currentUser?.uid) {
+                                await UserModel.savePrefs(state.currentUser.uid, {
+                                    customMethods:      state.customMethods,
+                                    customMethodsOrder: state.customMethodsOrder
+                                });
+                            }
                             this._renderMethodsList();
+                            if (this.onMethodsChange) this.onMethodsChange();
                             ModalView.showToast(`Método "${name}" removido.`, 'success');
                         }
                     });
@@ -929,38 +858,32 @@ export class AuthController {
         });
     }
 
-    /**
-     * Mostra confirm modal para renomeação, retorna 'all' | 'new' | false.
-     */
     async _confirmMethodRename(oldName, newName, affected) {
         return new Promise(resolve => {
             ModalView.openConfirmModal({
-                title:   'Renomear Método',
-                message: `<strong>"${oldName}"</strong> → <strong>"${newName}"</strong><br>
+                title: 'Renomear Método',
+                htmlMessage: `<strong>"${esc(oldName)}"</strong> → <strong>"${esc(newName)}"</strong><br>
                     <span class="text-xs text-slate-500">${affected} transação(ões) vinculada(s).</span><br><br>
-                    <label class="flex items-center gap-2 cursor-pointer">
+                    <label class="flex items-center gap-2 cursor-pointer text-left">
                         <input type="checkbox" id="method-rename-all" checked class="w-4 h-4 accent-indigo-600">
                         <span class="text-sm text-slate-700">Actualizar também os registos históricos</span>
                     </label>`,
                 confirmLabel: 'Confirmar',
+                confirmClass: 'w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl transition hover:bg-indigo-700',
                 onConfirm: () => resolve(document.getElementById('method-rename-all')?.checked ? 'all' : 'new'),
                 onCancel:  () => resolve(false)
             });
         });
     }
 
-    /**
-     * Mostra dialog de migração quando há transações vinculadas ao método a excluir.
-     */
     async _confirmMethodMigration(deleteName, affected) {
-        const otherMethods = [...DEFAULT_METHODS, ...state.customMethods]
-            .filter(m => m !== deleteName);
-        const opts = otherMethods.map(m => `<option value="${this._escAttr(m)}">${m}</option>`).join('');
+        const otherMethods = [...DEFAULT_METHODS, ...state.customMethods].filter(m => m !== deleteName);
+        const opts = otherMethods.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
 
         return new Promise(resolve => {
             ModalView.openConfirmModal({
-                title:   'Migrar Registos',
-                message: `O método <strong>"${deleteName}"</strong> tem <strong>${affected} registo(s)</strong> vinculados.<br>
+                title: 'Migrar Registos',
+                htmlMessage: `O método <strong>"${esc(deleteName)}"</strong> tem <strong>${affected} registo(s)</strong> vinculados.<br>
                     Migra-os para outro método antes de excluir:
                     <select id="method-migrate-select" class="w-full mt-3 p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-300">
                         ${opts}
@@ -972,12 +895,14 @@ export class AuthController {
                     await this._bulkUpdateMethod(deleteName, targetMethod);
                     state.customMethods      = state.customMethods.filter(m => m !== deleteName);
                     state.customMethodsOrder = (state.customMethodsOrder || []).filter(m => m !== deleteName);
-                    const uid = state.currentUser?.uid;
-                    if (uid) await UserModel.savePrefs(uid, {
-                        customMethods:      state.customMethods,
-                        customMethodsOrder: state.customMethodsOrder
-                    });
+                    if (state.currentUser?.uid) {
+                        await UserModel.savePrefs(state.currentUser.uid, {
+                            customMethods:      state.customMethods,
+                            customMethodsOrder: state.customMethodsOrder
+                        });
+                    }
                     this._renderMethodsList();
+                    if (this.onMethodsChange) this.onMethodsChange();
                     ModalView.showToast(`Registos migrados e "${deleteName}" removido.`, 'success');
                     resolve(true);
                 },
@@ -986,34 +911,21 @@ export class AuthController {
         });
     }
 
-    /** Actualiza em batch todos os registos que usam oldMethod para newMethod */
     async _bulkUpdateMethod(oldMethod, newMethod) {
-        const uid      = state.currentUser?.uid;
+        const uid = state.currentUser?.uid;
         if (!uid) return;
-        const spaceId  = (state.viewMode === 'shared' && state.sharedSpaceId) ? state.sharedSpaceId : null;
-        const toUpdate = state.transactions.filter(t => t.method === oldMethod);
-        for (const t of toUpdate) {
-            try {
-                await TransactionModel.update(uid, t.id, {
-                    desc: t.desc, amount: t.amount, category: t.category,
-                    method: newMethod, bank: t.bank || '', place: t.place || ''
-                }, spaceId);
-            } catch (_) {}
-        }
+        const spaceId = (state.viewMode === 'shared' && state.sharedSpaceId) ? state.sharedSpaceId : null;
+        const ids     = state.transactions.filter(t => t.method === oldMethod).map(t => t.id);
+        await TransactionModel.bulkUpdateFields(uid, ids, { method: newMethod }, spaceId);
     }
 
-    /** Guarda a ordem preferida de métodos */
     async _saveMethodsOrder() {
         const uid = state.currentUser?.uid;
         if (!uid) return;
-        try { await UserModel.savePrefs(uid, { customMethodsOrder: state.customMethodsOrder }); } catch (_) {}
+        await UserModel.savePrefs(uid, { customMethodsOrder: state.customMethodsOrder }).catch(() => {});
     }
 
-    /**
-     * Adiciona um novo método de pagamento personalizado.
-     * Chamada pelo botão "+ Método" ou tecla Enter.
-     */
-    _addMethod() {
+    async _addMethod() {
         const input = document.getElementById('new-method-input');
         const name  = input?.value?.trim();
         if (!name) { ModalView.showToast('Escreve o nome do método.', 'error'); return; }
@@ -1024,15 +936,14 @@ export class AuthController {
         }
         state.customMethods = [...state.customMethods, name];
         if (input) input.value = '';
+        if (state.currentUser?.uid) {
+            await UserModel.savePrefs(state.currentUser.uid, { customMethods: state.customMethods }).catch(() => {});
+        }
         this._renderMethodsList();
+        if (this.onMethodsChange) this.onMethodsChange();
         ModalView.showToast(`Método "${name}" adicionado!`, 'success');
     }
 
-    _escAttr(str) {
-        return (str || '').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    }
-
-    /** Termina a sessão e recarrega a página */
     async logout() {
         const user = state.currentUser;
         if (user) {

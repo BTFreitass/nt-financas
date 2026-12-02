@@ -1,12 +1,12 @@
 /**
  * SubscriptionModel — CRUD de assinaturas recorrentes no Firestore.
- * Suporta modo pessoal (users/{uid}/subscriptions) e partilhado (sharedSpaces/{spaceId}/subscriptions).
  */
 import { db } from '../firebase.js';
 import { APP_ID } from '../config.js';
+import { DateUtils } from '../utils/DateUtils.js';
 import {
     collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot
-} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+} from 'firebase/firestore';
 
 const getRef = (uid, spaceId = null) => spaceId
     ? collection(db, 'artifacts', APP_ID, 'sharedSpaces', spaceId, 'subscriptions')
@@ -25,7 +25,7 @@ export const SubscriptionModel = {
             method,
             bank:       bank || '',
             dayOfMonth: Math.max(1, Math.min(31, parseInt(dayOfMonth) || 1)),
-            startDate:  startDate || new Date().toISOString().slice(0, 10),
+            startDate:  startDate || DateUtils.today(),
             active:     true,
             creator:    uid,
             createdAt:  new Date().toISOString()

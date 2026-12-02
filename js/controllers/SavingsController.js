@@ -1,14 +1,16 @@
 /**
- * SavingsController — gere cofrinhos com rendimento CDI, edição de metas
- * e suporte a modo pessoal / espaço partilhado.
+ * SavingsController — gere cofrinhos com rendimento CDI acumulado, histórico,
+ * vínculo opcional com conta/extrato e suporte a modo pessoal/partilhado.
  */
-import { SavingsModel } from '../models/SavingsModel.js';
-import { ModalView }    from '../views/ModalView.js';
-import { state }        from '../state.js';
+import { SavingsModel }     from '../models/SavingsModel.js';
+import { TransactionModel } from '../models/TransactionModel.js';
+import { ModalView }        from '../views/ModalView.js';
+import { DateUtils }        from '../utils/DateUtils.js';
+import { esc }              from '../utils/sanitize.js';
+import { state }            from '../state.js';
 
 const fmt = (v) => (v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-/** Rendimento CDI: rendimento mensal = saved × ((1 + rate/100)^(1/12) - 1) */
 function calcYield(saved, rateAnual) {
     if (!saved || !rateAnual || rateAnual <= 0) return { daily: 0, monthly: 0 };
     const monthly = saved * (Math.pow(1 + rateAnual / 100, 1 / 12) - 1);
@@ -24,23 +26,23 @@ export class SavingsController {
     }
 
     init() {
-        this._bindFormToggle();
-        this._bindFormSave();
+        document.getElementById('btn-open-savings-form')?.addEventListener('click', () => {
+            document.getElementById('savings-form')?.classList.toggle('hidden');
+        });
+        document.getElementById('savings-form-cancel')?.addEventListener('click', () => {
+            document.getElementById('savings-form')?.classList.add('hidden');
+            this._clearForm();
+        });
+        document.getElementById('savings-form-save')?.addEventListener('click', () => this._createJar());
     }
 
-    /** Devolve o spaceId activo (null se modo pessoal) */
     _activeSpaceId() {
         return (state.viewMode === 'shared' && state.sharedSpaceId) ? state.sharedSpaceId : null;
     }
 
-    /** Inicia sincronização (chama-se no login e ao mudar de modo) */
     startSync(uid) {
         this._uid = uid;
         if (this._unsubscribe) this._unsubscribe();
-
-        const spaceId = this._activeSpaceId();
-        console.log('[Savings] startSync uid:', uid, 'spaceId:', spaceId);
-
         this._unsubscribe = SavingsModel.subscribe(
             uid,
             jars => {
@@ -48,20 +50,14 @@ export class SavingsController {
                 state.savings = jars;
                 this._renderJars();
             },
-            spaceId,
+            this._activeSpaceId(),
             (err) => {
-                ModalView.showToast(
-                    'Erro ao carregar cofrinhos' + (err?.code ? ` (${err.code})` : '') + '.',
-                    'error'
-                );
+                ModalView.showToast('Erro ao carregar cofrinhos' + (err?.code ? ` (${err.code})` : '') + '.', 'error');
             }
         );
     }
 
-    /** Reinicia o sync quando muda de modo pessoal ↔ partilhado */
-    restartSync() {
-        if (this._uid) this.startSync(this._uid);
-    }
+    restartSync() { if (this._uid) this.startSync(this._uid); }
 
     stopSync() {
         if (this._unsubscribe) { this._unsubscribe(); this._unsubscribe = null; }
@@ -70,30 +66,12 @@ export class SavingsController {
         this._renderJars();
     }
 
-    // ─── Binds ───────────────────────────────────────────────────────────────
-
-    _bindFormToggle() {
-        document.getElementById('btn-open-savings-form')?.addEventListener('click', () => {
-            document.getElementById('savings-form')?.classList.toggle('hidden');
-        });
-        document.getElementById('savings-form-cancel')?.addEventListener('click', () => {
-            document.getElementById('savings-form')?.classList.add('hidden');
-            this._clearForm();
-        });
-    }
-
-    _bindFormSave() {
-        document.getElementById('savings-form-save')?.addEventListener('click', () => this._createJar());
-    }
-
     _clearForm() {
         ['savings-name', 'savings-emoji', 'savings-goal', 'savings-yield'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.value = '';
         });
     }
-
-    // ─── CRUD ────────────────────────────────────────────────────────────────
 
     async _createJar() {
         const uid       = state.currentUser?.uid;
@@ -112,25 +90,60 @@ export class SavingsController {
 
     async _openTransactionModal(id, action, name) {
         const label = action === 'deposit' ? 'Depositar' : 'Levantar';
-        const amount = await new Promise(resolve => {
+        const accOpts = (state.accounts || [])
+            .map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`)
+            .join('');
+
+        const result = await new Promise(resolve => {
             ModalView.openConfirmModal({
-                title:        `${this._esc(label)} — ${this._esc(name)}`,
-                htmlMessage:  `<input type="number" id="jar-amount-input" step="0.01" min="0.01"
-                    placeholder="Valor (R$)"
-                    class="w-full mt-3 p-4 bg-slate-50 border border-slate-200 rounded-2xl text-sm outline-none focus:ring-2 focus:ring-indigo-300">`,
+                title: `${label} — ${name}`,
+                htmlMessage: `
+                    <div class="space-y-3 mt-2 text-left">
+                        <input type="number" id="jar-amount-input" step="0.01" min="0.01"
+                            placeholder="Valor (R$)"
+                            class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl text-sm outline-none focus:ring-2 focus:ring-indigo-300">
+                        <label class="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                            <input type="checkbox" id="jar-link-tx" class="w-4 h-4 accent-indigo-600">
+                            <span>Registar movimentação no extrato (${action === 'deposit' ? 'saída' : 'entrada'})</span>
+                        </label>
+                        ${accOpts ? `
+                            <select id="jar-account-select" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+                                <option value="">Sem conta vinculada</option>${accOpts}
+                            </select>` : ''}
+                    </div>`,
                 confirmLabel: label,
-                onConfirm:    () => resolve(parseFloat(document.getElementById('jar-amount-input')?.value)),
-                onCancel:     () => resolve(null)
+                confirmClass: action === 'deposit'
+                    ? 'w-full py-4 bg-emerald-600 text-white font-bold rounded-2xl transition hover:bg-emerald-700'
+                    : 'w-full py-4 bg-amber-500 text-white font-bold rounded-2xl transition hover:bg-amber-600',
+                onConfirm: () => resolve({
+                    amount:    parseFloat(document.getElementById('jar-amount-input')?.value),
+                    linkTx:    Boolean(document.getElementById('jar-link-tx')?.checked),
+                    accountId: document.getElementById('jar-account-select')?.value || ''
+                }),
+                onCancel: () => resolve(null)
             });
         });
 
-        if (!amount || amount <= 0) return;
+        if (!result || !result.amount || result.amount <= 0) return;
+        const { amount, linkTx, accountId } = result;
         const uid     = state.currentUser?.uid;
         const spaceId = this._activeSpaceId();
         if (!uid) return;
 
         if (action === 'deposit') {
             await SavingsModel.deposit(uid, id, amount, spaceId);
+            if (linkTx) {
+                await TransactionModel.add(uid, {
+                    desc:      `Aporte Cofrinho — ${name}`,
+                    amount,
+                    type:      'expense',
+                    category:  'Outros',
+                    method:    'Dinheiro/Pix',
+                    accountId,
+                    dateKey:   DateUtils.currentMonth(),
+                    date:      DateUtils.today()
+                }, spaceId);
+            }
             ModalView.showToast(`${fmt(amount)} depositado em "${name}"!`, 'success');
         } else {
             const jar = this._jars.find(j => j.id === id);
@@ -138,6 +151,18 @@ export class SavingsController {
                 ModalView.showToast('Saldo insuficiente no cofrinho.', 'error'); return;
             }
             await SavingsModel.withdraw(uid, id, amount, spaceId);
+            if (linkTx) {
+                await TransactionModel.add(uid, {
+                    desc:      `Resgate Cofrinho — ${name}`,
+                    amount,
+                    type:      'income',
+                    category:  'Investimentos',
+                    method:    'Dinheiro/Pix',
+                    accountId,
+                    dateKey:   DateUtils.currentMonth(),
+                    date:      DateUtils.today()
+                }, spaceId);
+            }
             ModalView.showToast(`${fmt(amount)} levantado de "${name}".`);
         }
     }
@@ -146,11 +171,11 @@ export class SavingsController {
         ModalView.openConfirmModal({
             title: 'Editar Cofrinho',
             htmlMessage: `
-                <div class="space-y-3 mt-2">
+                <div class="space-y-3 mt-2 text-left">
                     <div class="flex gap-2">
-                        <input type="text" id="jar-edit-emoji" value="${this._esc(jar.emoji || '🐷')}" maxlength="4"
+                        <input type="text" id="jar-edit-emoji" value="${esc(jar.emoji || '🐷')}" maxlength="4"
                             class="w-16 p-3 bg-slate-50 border border-slate-200 rounded-xl text-center text-lg outline-none focus:ring-2 focus:ring-indigo-300">
-                        <input type="text" id="jar-edit-name" value="${this._esc(jar.name || '')}" placeholder="Nome"
+                        <input type="text" id="jar-edit-name" value="${esc(jar.name || '')}" placeholder="Nome"
                             class="flex-1 p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-300">
                     </div>
                     <div class="grid grid-cols-2 gap-2">
@@ -167,6 +192,7 @@ export class SavingsController {
                     </div>
                 </div>`,
             confirmLabel: 'Guardar',
+            confirmClass: 'w-full py-4 bg-indigo-600 text-white font-bold rounded-2xl transition hover:bg-indigo-700',
             onConfirm: async () => {
                 const uid       = state.currentUser?.uid;
                 const name      = document.getElementById('jar-edit-name')?.value?.trim();
@@ -179,8 +205,6 @@ export class SavingsController {
             }
         });
     }
-
-    // ─── Render ──────────────────────────────────────────────────────────────
 
     _renderJars() {
         const container = document.getElementById('savings-list');
@@ -196,28 +220,29 @@ export class SavingsController {
             const pct      = jar.goal > 0 ? Math.min((jar.saved / jar.goal) * 100, 100) : 0;
             const barColor = pct >= 100 ? 'bg-emerald-500' : pct >= 50 ? 'bg-indigo-500' : 'bg-amber-400';
             const { daily, monthly } = calcYield(jar.saved, jar.yieldRate);
+            const accYield = SavingsModel.calcAccumulatedYield(jar);
             const hasYield = (jar.yieldRate || 0) > 0;
 
             return `
             <div class="bg-slate-50 rounded-2xl p-4 mb-3">
                 <div class="flex items-center justify-between mb-2">
                     <div class="flex items-center gap-2">
-                        <span class="text-2xl">${this._esc(jar.emoji || '🐷')}</span>
+                        <span class="text-2xl">${esc(jar.emoji || '🐷')}</span>
                         <div>
-                            <div class="text-sm font-bold text-slate-800">${this._esc(jar.name)}</div>
-                            <div class="text-[11px] text-slate-400">
+                            <div class="text-sm font-bold text-slate-800">${esc(jar.name)}</div>
+                            <div class="text-[11px] text-slate-400 money-value">
                                 ${fmt(jar.saved)}${jar.goal > 0 ? ` / ${fmt(jar.goal)}` : ''}
                             </div>
                         </div>
                     </div>
                     <div class="flex gap-1.5">
-                        <button data-jar-deposit="${jar.id}" data-jar-name="${this._esc(jar.name)}"
+                        <button data-jar-deposit="${esc(jar.id)}" data-jar-name="${esc(jar.name)}"
                             class="px-2.5 py-1.5 bg-emerald-50 text-emerald-600 text-xs font-bold rounded-xl hover:bg-emerald-100 transition">+</button>
-                        <button data-jar-withdraw="${jar.id}" data-jar-name="${this._esc(jar.name)}"
+                        <button data-jar-withdraw="${esc(jar.id)}" data-jar-name="${esc(jar.name)}"
                             class="px-2.5 py-1.5 bg-amber-50 text-amber-600 text-xs font-bold rounded-xl hover:bg-amber-100 transition">-</button>
-                        <button data-jar-edit="${jar.id}" title="Editar"
+                        <button data-jar-edit="${esc(jar.id)}" title="Editar"
                             class="px-2 py-1.5 text-slate-300 hover:text-indigo-500 hover:bg-indigo-50 rounded-xl transition text-sm">✎</button>
-                        <button data-jar-delete="${jar.id}"
+                        <button data-jar-delete="${esc(jar.id)}"
                             class="px-2 py-1.5 text-slate-300 hover:text-rose-500 hover:bg-rose-50 rounded-xl transition text-sm font-bold">✕</button>
                     </div>
                 </div>
@@ -230,15 +255,16 @@ export class SavingsController {
                 ` : ''}
 
                 ${hasYield ? `
-                <div class="mt-2 pt-2 border-t border-slate-100">
+                <div class="mt-2 pt-2 border-t border-slate-100 space-y-0.5">
                     <div class="flex justify-between items-center text-[10px]">
-                        <span class="text-slate-400 font-medium">Rendimento CDI ${jar.yieldRate}% a.a.</span>
-                        <div class="text-right">
+                        <span class="text-slate-400 font-medium">CDI ${jar.yieldRate}% a.a.</span>
+                        <div class="text-right money-value">
                             <span class="text-emerald-600 font-bold">+${fmt(monthly)}/mês</span>
                             <span class="text-slate-300 mx-1">·</span>
                             <span class="text-emerald-500 font-semibold">+${fmt(daily)}/dia</span>
                         </div>
                     </div>
+                    ${accYield > 0.01 ? `<div class="text-[10px] text-emerald-600 text-right font-semibold money-value">Acumulado estimado: +${fmt(accYield)}</div>` : ''}
                 </div>` : ''}
             </div>`;
         }).join('');
@@ -267,9 +293,5 @@ export class SavingsController {
                 });
             });
         });
-    }
-
-    _esc(str) {
-        return (str || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 }

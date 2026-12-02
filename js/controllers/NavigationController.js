@@ -1,40 +1,35 @@
 /**
- * NavigationController — gere o filtro de mês, as tabs (Painel/Clientes/Análise),
- * o modo escuro, o toggle Pessoal/Partilhado e os botões de fecho de modais inline.
+ * NavigationController — gere o filtro de mês, as tabs (Painel / Planejamento / Clientes / Análise / Admin),
+ * modo escuro, modo privacidade, toggle Pessoal/Partilhado e botões de fecho de modais.
  */
 import { currentMonthKey } from '../config.js';
+import { DateUtils } from '../utils/DateUtils.js';
 import { state } from '../state.js';
 
 export class NavigationController {
-    /**
-     * @param {{ onMonthChange: function, onModeChange: function, onAnalyticsTab: function, onAdminTab: function }} options
-     */
-    constructor({ onMonthChange, onModeChange, onAnalyticsTab, onAdminTab }) {
+    constructor({ onMonthChange, onModeChange, onPlanningTab, onAnalyticsTab, onAdminTab }) {
         this.onMonthChange  = onMonthChange;
         this.onModeChange   = onModeChange;
+        this.onPlanningTab  = onPlanningTab;
         this.onAnalyticsTab = onAnalyticsTab;
         this.onAdminTab     = onAdminTab;
     }
 
-    /** Inicializa todos os controlos de navegação */
     init() {
         this._initMonthFilter();
         this._bindTabButtons();
         this._bindModalCloseButtons();
         this._bindDarkModeToggle();
+        this._bindPrivacyToggle();
         this._bindModeToggle();
         this._restoreDarkMode();
+        this._restorePrivacyMode();
     }
 
-    /** Devolve o valor do filtro de mês activo no formato 'YYYY-MM' */
     getSelectedMonth() {
         return document.getElementById('month-filter')?.value || currentMonthKey;
     }
 
-    /**
-     * Popula o select de mês com os 6 meses anteriores + 24 futuros
-     * e regista o listener de mudança.
-     */
     _initMonthFilter() {
         const monthFilter = document.getElementById('month-filter');
         if (!monthFilter) return;
@@ -42,10 +37,10 @@ export class NavigationController {
         const now = new Date();
         for (let i = -6; i <= 24; i++) {
             const d   = new Date(now.getFullYear(), now.getMonth() + i, 1);
-            const key = d.toISOString().slice(0, 7);
+            const key = DateUtils.formatLocalMonth(d);
             const opt = document.createElement('option');
-            opt.value    = key;
-            opt.selected = (key === currentMonthKey);
+            opt.value     = key;
+            opt.selected  = (key === currentMonthKey);
             opt.innerText = d.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
             monthFilter.appendChild(opt);
         }
@@ -55,85 +50,61 @@ export class NavigationController {
         };
     }
 
-    /** Remove os atributos onclick das tabs e regista listeners limpos */
     _bindTabButtons() {
-        const tabDash      = document.getElementById('tab-dashboard');
-        const tabClients   = document.getElementById('tab-clients');
-        const tabAnalytics = document.getElementById('tab-analytics');
-        const tabAdmin     = document.getElementById('tab-admin');
-
-        if (tabDash) {
-            tabDash.removeAttribute('onclick');
-            tabDash.onclick = () => this.switchTab('dashboard');
-        }
-        if (tabClients) {
-            tabClients.removeAttribute('onclick');
-            tabClients.onclick = () => this.switchTab('clients');
-        }
-        if (tabAnalytics) {
-            tabAnalytics.removeAttribute('onclick');
-            tabAnalytics.onclick = () => this.switchTab('analytics');
-        }
-        if (tabAdmin) {
-            tabAdmin.removeAttribute('onclick');
-            tabAdmin.onclick = () => this.switchTab('admin');
-        }
+        const map = [
+            ['tab-dashboard', 'dashboard'],
+            ['tab-planning',  'planning'],
+            ['tab-clients',   'clients'],
+            ['tab-analytics', 'analytics'],
+            ['tab-admin',     'admin'],
+        ];
+        map.forEach(([id, tab]) => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.removeAttribute('onclick');
+            el.onclick = () => this.switchTab(tab);
+        });
     }
 
-    /**
-     * Muda a tab activa, mostrando/ocultando as secções correspondentes.
-     * @param {'dashboard'|'clients'|'analytics'|'admin'} tab
-     */
     switchTab(tab) {
-        const dashboard        = document.getElementById('app-content');
-        const clientsSection   = document.getElementById('clients-section');
-        const analyticsSection = document.getElementById('analytics-section');
-        const adminSection     = document.getElementById('admin-section');
-        const tabDash          = document.getElementById('tab-dashboard');
-        const tabClients       = document.getElementById('tab-clients');
-        const tabAnalytics     = document.getElementById('tab-analytics');
-        const tabAdmin         = document.getElementById('tab-admin');
+        const sections = {
+            dashboard: document.getElementById('app-content'),
+            planning:  document.getElementById('planning-section'),
+            clients:   document.getElementById('clients-section'),
+            analytics: document.getElementById('analytics-section'),
+            admin:     document.getElementById('admin-section'),
+        };
+        const tabs = {
+            dashboard: document.getElementById('tab-dashboard'),
+            planning:  document.getElementById('tab-planning'),
+            clients:   document.getElementById('tab-clients'),
+            analytics: document.getElementById('tab-analytics'),
+            admin:     document.getElementById('tab-admin'),
+        };
 
         const active   = ['bg-indigo-600', 'text-white', 'shadow-sm'];
         const inactive = ['text-slate-500', 'hover:bg-slate-100'];
 
-        // Oculta todas as secções
-        [dashboard, clientsSection, analyticsSection, adminSection].forEach(s => s?.classList.add('hidden'));
-        // Remove estado activo de todos os tabs
-        [tabDash, tabClients, tabAnalytics, tabAdmin].forEach(t => {
+        Object.values(sections).forEach(s => s?.classList.add('hidden'));
+        Object.values(tabs).forEach(t => {
             t?.classList.remove(...active);
             t?.classList.add(...inactive);
         });
 
-        if (tab === 'dashboard') {
-            dashboard?.classList.remove('hidden');
-            tabDash?.classList.add(...active);
-            tabDash?.classList.remove(...inactive);
-        } else if (tab === 'clients') {
-            clientsSection?.classList.remove('hidden');
-            tabClients?.classList.add(...active);
-            tabClients?.classList.remove(...inactive);
-        } else if (tab === 'analytics') {
-            analyticsSection?.classList.remove('hidden');
-            tabAnalytics?.classList.add(...active);
-            tabAnalytics?.classList.remove(...inactive);
-            if (this.onAnalyticsTab) this.onAnalyticsTab();
-        } else {
-            adminSection?.classList.remove('hidden');
-            tabAdmin?.classList.add(...active);
-            tabAdmin?.classList.remove(...inactive);
-            if (this.onAdminTab) this.onAdminTab();
-        }
+        sections[tab]?.classList.remove('hidden');
+        tabs[tab]?.classList.add(...active);
+        tabs[tab]?.classList.remove(...inactive);
+
+        if (tab === 'planning'  && this.onPlanningTab)  this.onPlanningTab();
+        if (tab === 'analytics' && this.onAnalyticsTab) this.onAnalyticsTab();
+        if (tab === 'admin'     && this.onAdminTab)     this.onAdminTab();
     }
 
-    /** Regista o listener do botão de toggle de modo escuro */
     _bindDarkModeToggle() {
         const btn = document.getElementById('dark-mode-toggle');
-        if (!btn) return;
-        btn.onclick = () => this.toggleDarkMode();
+        if (btn) btn.onclick = () => this.toggleDarkMode();
     }
 
-    /** Alterna o modo escuro e persiste a preferência no localStorage */
     toggleDarkMode() {
         state.darkMode = !state.darkMode;
         document.documentElement.classList.toggle('dark', state.darkMode);
@@ -144,10 +115,8 @@ export class NavigationController {
         if (icon) icon.innerText = state.darkMode ? '☀️' : '🌙';
     }
 
-    /** Restaura o modo escuro guardado no localStorage ao iniciar */
     _restoreDarkMode() {
-        const saved = localStorage.getItem('nt-dark-mode');
-        if (saved === '1') {
+        if (localStorage.getItem('nt-dark-mode') === '1') {
             state.darkMode = true;
             document.documentElement.classList.add('dark');
             const icon = document.getElementById('dark-mode-icon');
@@ -155,18 +124,36 @@ export class NavigationController {
         }
     }
 
-    /** Regista os listeners dos botões Pessoal / Partilhado na navbar */
+    _bindPrivacyToggle() {
+        const btn = document.getElementById('privacy-mode-toggle');
+        if (btn) btn.onclick = () => this.togglePrivacyMode();
+    }
+
+    togglePrivacyMode() {
+        state.privacyMode = !state.privacyMode;
+        document.documentElement.classList.toggle('privacy-mode', state.privacyMode);
+        localStorage.setItem('nt-privacy-mode', state.privacyMode ? '1' : '0');
+        const icon = document.getElementById('privacy-mode-icon');
+        if (icon) icon.innerText = state.privacyMode ? '🙈' : '👁️';
+    }
+
+    _restorePrivacyMode() {
+        if (localStorage.getItem('nt-privacy-mode') === '1') {
+            state.privacyMode = true;
+            document.documentElement.classList.add('privacy-mode');
+            const icon = document.getElementById('privacy-mode-icon');
+            if (icon) icon.innerText = '🙈';
+        }
+    }
+
     _bindModeToggle() {
         const btnPersonal = document.getElementById('btn-mode-personal');
         const btnShared   = document.getElementById('btn-mode-shared');
 
-        if (btnPersonal) {
-            btnPersonal.onclick = () => this._setMode('personal');
-        }
+        if (btnPersonal) btnPersonal.onclick = () => this._setMode('personal');
         if (btnShared) {
             btnShared.onclick = () => {
                 if (!state.sharedSpaceId) {
-                    // Espaço partilhado está na sidebar — muda para o painel e faz scroll
                     this.switchTab('dashboard');
                     setTimeout(() => {
                         document.getElementById('btn-create-space')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -178,10 +165,6 @@ export class NavigationController {
         }
     }
 
-    /**
-     * Aplica o modo de visualização (pessoal/partilhado) e actualiza os botões.
-     * @param {'personal'|'shared'} mode
-     */
     _setMode(mode) {
         state.viewMode = mode;
         this.syncModeButtons(mode);
@@ -192,11 +175,6 @@ export class NavigationController {
         }
     }
 
-    /**
-     * Actualiza apenas o estilo visual dos botões Pessoal/Partilhado.
-     * Pode ser chamado externamente (ex: SharingController) sem disparar onModeChange.
-     * @param {'personal'|'shared'} mode
-     */
     syncModeButtons(mode) {
         const btnPersonal = document.getElementById('btn-mode-personal');
         const btnShared   = document.getElementById('btn-mode-shared');
@@ -216,37 +194,22 @@ export class NavigationController {
         }
     }
 
-    /**
-     * Remove atributos onclick inline dos botões de fechar modais e
-     * substitui por listeners limpos, evitando referências a funções globais.
-     */
     _bindModalCloseButtons() {
-        const openImportBtn = document.querySelector('[onclick="openImportModal()"]');
-        if (openImportBtn) {
-            openImportBtn.removeAttribute('onclick');
-            openImportBtn.onclick = () => document.getElementById('import-modal')?.classList.remove('hidden');
-        }
-
-        const closeImportBtn = document.querySelector('[onclick="closeImportModal()"]');
-        if (closeImportBtn) {
-            closeImportBtn.removeAttribute('onclick');
-            closeImportBtn.onclick = () => {
+        document.getElementById('btn-open-import-modal')?.addEventListener('click', () => {
+            document.getElementById('import-modal')?.classList.remove('hidden');
+        });
+        document.querySelectorAll('[data-close-import]').forEach(btn => {
+            btn.addEventListener('click', () => {
                 document.getElementById('import-modal')?.classList.add('hidden');
                 const textEl = document.getElementById('import-text');
                 if (textEl) textEl.value = '';
-            };
-        }
-
-        const closeSummaryBtn = document.querySelector('#summary-modal button[onclick]');
-        if (closeSummaryBtn) {
-            closeSummaryBtn.removeAttribute('onclick');
-            closeSummaryBtn.onclick = () => document.getElementById('summary-modal')?.classList.add('hidden');
-        }
-
-        const closeProfileBtn = document.querySelector('[onclick="closeProfileModal()"]');
-        if (closeProfileBtn) {
-            closeProfileBtn.removeAttribute('onclick');
-            closeProfileBtn.onclick = () => document.getElementById('profile-modal')?.classList.add('hidden');
-        }
+            });
+        });
+        document.getElementById('btn-close-summary-modal')?.addEventListener('click', () => {
+            document.getElementById('summary-modal')?.classList.add('hidden');
+        });
+        document.getElementById('btn-close-profile-modal')?.addEventListener('click', () => {
+            document.getElementById('profile-modal')?.classList.add('hidden');
+        });
     }
 }

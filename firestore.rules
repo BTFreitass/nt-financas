@@ -1,18 +1,550 @@
 rules_version = '2';
+
+// =============================================================================
+// NT Finanças — Cloud Firestore Security Rules
+// =============================================================================
+// Assumed Data Model
+// =============================================================================
+//
+// 1. Personal User Data:
+//    Path: artifacts/{appId}/users/{userId}/transactions/{docId}
+//    Fields:
+//      - desc: string (required, 1..300)
+//      - amount: number (required, -1e9..1e9)
+//      - type: string (optional, 'income'|'expense'|'transfer')
+//      - category: string (required, 1..100)
+//      - method: string (optional, 0..100)
+//      - bank: string (optional, 0..100)
+//      - place: string (optional, 0..200)
+//      - clientId: string (optional, 0..128)
+//      - accountId: string (optional, 0..128)
+//      - toAccountId: string (optional, 0..128)
+//      - receiptUrl: string (optional, 0..2048)
+//      - monthKey: string (required, 7 chars YYYY-MM)
+//      - date: string (optional, 0..32)
+//      - paid: bool (required)
+//      - creator: string (optional, 1..128, immutable)
+//      - createdAt: string (optional, 1..64, immutable)
+//      - subscriptionId: string|null (optional, 0..128)
+//      - loanId: string|null (optional, 0..128)
+//      - installmentGroupId: string|null (optional, 0..128)
+//      - isRolledBalance: bool (optional)
+//      - splitRatio: number|null (optional, 0..100)
+//
+//    Path: artifacts/{appId}/users/{userId}/savings/{docId}
+//    Fields:
+//      - name: string (required, 1..150)
+//      - emoji: string (optional, 0..16)
+//      - goal: number (optional, 0..1e9)
+//      - yieldRate: number (optional, 0..1000)
+//      - saved: number (required, -1e9..1e9)
+//      - color: string (optional, 0..32)
+//      - history: list (optional, max 500 entries)
+//      - creator: string (optional, 1..128, immutable)
+//      - createdAt: string (optional, 1..64, immutable)
+//
+//    Path: artifacts/{appId}/users/{userId}/loans/{docId}
+//    Fields:
+//      - debtor: string (required, 1..150)
+//      - amount: number (required, 0..1e9)
+//      - interestRate: number (optional, 0..1000)
+//      - startDate: string (optional, 0..32)
+//      - dueDate: string (optional, 0..32)
+//      - installments: number (optional, 1..600)
+//      - paymentDay: int|null (optional, 1..31)
+//      - paymentType: string (optional, 0..60)
+//      - method: string (optional, 0..100)
+//      - notes: string (optional, 0..1000)
+//      - paidMonths: list (optional, max 600 entries)
+//      - creator: string (optional, 1..128, immutable)
+//      - createdAt: string (optional, 1..64, immutable)
+//
+//    Path: artifacts/{appId}/users/{userId}/subscriptions/{docId}
+//    Fields:
+//      - desc: string (required, 1..200)
+//      - amount: number (required, 0..1e9)
+//      - category: string (optional, 0..100)
+//      - method: string (optional, 0..100)
+//      - bank: string (optional, 0..100)
+//      - dayOfMonth: number (optional, 1..31)
+//      - startDate: string (optional, 0..32)
+//      - active: bool (optional)
+//      - cancelledAt: string|null (optional, 0..64)
+//      - creator: string (optional, 1..128, immutable)
+//      - createdAt: string (optional, 1..64, immutable)
+//
+//    Paths:
+//      - artifacts/{appId}/users/{userId}/clients/{docId}
+//      - artifacts/{appId}/users/{userId}/accounts/{docId}
+//      - artifacts/{appId}/users/{userId}/rules/{docId}
+//      - artifacts/{appId}/users/{userId}/settings/{settingId} ('prefs'|'cards')
+//      Owner-only maps bounded to max 40 top-level keys.
+//
+// 2. Shared Spaces (max 2 members):
+//    Path: artifacts/{appId}/sharedSpaces/{spaceId}/info/meta
+//    Fields:
+//      - createdBy: string (required, 1..128, immutable)
+//      - members: list<string> (required, 1..2 UIDs)
+//      - memberNames: map<string, string> (required, 1..2 entries)
+//      - createdAt: string (required, 1..64, immutable)
+//
+//    Shared Subcollections:
+//    Path: artifacts/{appId}/sharedSpaces/{spaceId}/{col}/{docId}
+//    where col in ['transactions', 'savings', 'loans', 'subscriptions'].
+//
+// 3. User Registry (Admin Panel):
+//    Path: artifacts/{appId}/registry/{uid}
+//    Fields:
+//      - uid: string (required, == auth.uid, immutable)
+//      - name: string (required, 1..150)
+//      - email: string (required, 0..254)
+//      - cpf: string (optional, 0..20)
+//      - createdAt: string (optional, 1..64, immutable once set)
+//      - lastLogin: string (required, 1..64)
+//
+// 4. Privacy-Safe CPF Uniqueness Index:
+//    Path: artifacts/{appId}/cpfIndex/{cpfHash} (64-char lowercase SHA-256 hex)
+//    Fields:
+//      - uid: string (required, == auth.uid, immutable)
+//      - createdAt: string (optional, 1..64)
+//
+// 5. System Audit Logs:
+//    Path: artifacts/{appId}/logs/{logId}
+//    Fields:
+//      - type: string (required, enum)
+//      - uid: string (required, == auth.uid)
+//      - email: string (optional, 0..254)
+//      - name: string (optional, 0..150)
+//      - message: string (optional, 0..500)
+//      - userAgent: string (optional, 0..200)
+//      - timestamp: string (required, 1..64)
+// =============================================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ── Dados pessoais ──────────────────────────────────────────────────────
-    // Apenas o próprio utilizador pode ler/escrever os seus dados
-    match /artifacts/{appId}/users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
     }
 
-    // ── Espaços partilhados ─────────────────────────────────────────────────
-    // Qualquer utilizador autenticado pode ler/escrever num espaço partilhado
-    // (o código do espaço funciona como chave de acesso)
-    match /artifacts/{appId}/sharedSpaces/{spaceId}/{document=**} {
-      allow read, write: if request.auth != null;
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data)
+        || request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data)
+        || request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, minLen, maxLen) {
+      return !(field in data)
+        || (data[field] is string
+            && data[field].size() >= minLen
+            && data[field].size() <= maxLen);
+    }
+
+    function isOptionalStringOrNull(data, field, minLen, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string
+            && data[field].size() >= minLen
+            && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data)
+        || (data[field] is number
+            && data[field] >= minVal
+            && data[field] <= maxVal);
+    }
+
+    function isValidCpfHash(cpfHash) {
+      return cpfHash is string && cpfHash.matches('^[a-f0-9]{64}$');
+    }
+
+    function isSpaceMember(appId, spaceId) {
+      let metaPath = /databases/$(database)/documents/artifacts/$(appId)/sharedSpaces/$(spaceId)/info/meta;
+      return isAuthenticated()
+        && exists(metaPath)
+        && request.auth.uid in get(metaPath).data.members;
+    }
+
+    // =========================================================================
+    // Domain Validators (Called on BOTH create and update)
+    // =========================================================================
+
+    function isValidOwnerDoc(data) {
+      return data is map && data.keys().size() <= 40;
+    }
+
+    function isValidTransaction(data) {
+      return hasOnlyAllowedFields(data, [
+          'desc', 'amount', 'type', 'category', 'method', 'bank', 'place',
+          'clientId', 'accountId', 'toAccountId', 'receiptUrl', 'monthKey',
+          'date', 'paid', 'creator', 'createdAt', 'subscriptionId', 'loanId',
+          'installmentGroupId', 'isRolledBalance', 'splitRatio'
+        ])
+        && hasRequiredFields(data, ['desc', 'amount', 'category', 'monthKey', 'paid'])
+        && isValidString(data.desc, 1, 300)
+        && data.amount is number && data.amount >= -1000000000 && data.amount <= 1000000000
+        && (!('type' in data) || data.type in ['income', 'expense', 'transfer'])
+        && isValidString(data.category, 1, 100)
+        && isOptionalString(data, 'method', 0, 100)
+        && isOptionalString(data, 'bank', 0, 100)
+        && isOptionalString(data, 'place', 0, 200)
+        && isOptionalString(data, 'clientId', 0, 128)
+        && isOptionalString(data, 'accountId', 0, 128)
+        && isOptionalString(data, 'toAccountId', 0, 128)
+        && isOptionalString(data, 'receiptUrl', 0, 2048)
+        && isValidString(data.monthKey, 7, 7)
+        && isOptionalString(data, 'date', 0, 32)
+        && data.paid is bool
+        && isOptionalString(data, 'creator', 1, 128)
+        && isOptionalString(data, 'createdAt', 1, 64)
+        && isOptionalStringOrNull(data, 'subscriptionId', 0, 128)
+        && isOptionalStringOrNull(data, 'loanId', 0, 128)
+        && isOptionalStringOrNull(data, 'installmentGroupId', 0, 128)
+        && (!('isRolledBalance' in data) || data.isRolledBalance is bool)
+        && (!('splitRatio' in data) || data.splitRatio == null
+            || (data.splitRatio is number && data.splitRatio >= 0 && data.splitRatio <= 100));
+    }
+
+    function isValidSaving(data) {
+      return hasOnlyAllowedFields(data, [
+          'name', 'emoji', 'goal', 'yieldRate', 'saved', 'color',
+          'history', 'creator', 'createdAt'
+        ])
+        && hasRequiredFields(data, ['name', 'saved'])
+        && isValidString(data.name, 1, 150)
+        && isOptionalString(data, 'emoji', 0, 16)
+        && isOptionalNumber(data, 'goal', 0, 1000000000)
+        && isOptionalNumber(data, 'yieldRate', 0, 1000)
+        && data.saved is number && data.saved >= -1000000000 && data.saved <= 1000000000
+        && isOptionalString(data, 'color', 0, 32)
+        && (!('history' in data) || (data.history is list && data.history.size() <= 500))
+        && isOptionalString(data, 'creator', 1, 128)
+        && isOptionalString(data, 'createdAt', 1, 64);
+    }
+
+    function isValidLoan(data) {
+      return hasOnlyAllowedFields(data, [
+          'debtor', 'amount', 'interestRate', 'startDate', 'dueDate',
+          'installments', 'paymentDay', 'paymentType', 'method', 'notes',
+          'paidMonths', 'creator', 'createdAt'
+        ])
+        && hasRequiredFields(data, ['debtor', 'amount'])
+        && isValidString(data.debtor, 1, 150)
+        && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
+        && isOptionalNumber(data, 'interestRate', 0, 1000)
+        && isOptionalString(data, 'startDate', 0, 32)
+        && isOptionalString(data, 'dueDate', 0, 32)
+        && isOptionalNumber(data, 'installments', 1, 600)
+        && (!('paymentDay' in data) || data.paymentDay == null
+            || (data.paymentDay is int && data.paymentDay >= 1 && data.paymentDay <= 31))
+        && isOptionalString(data, 'paymentType', 0, 60)
+        && isOptionalString(data, 'method', 0, 100)
+        && isOptionalString(data, 'notes', 0, 1000)
+        && (!('paidMonths' in data) || (data.paidMonths is list && data.paidMonths.size() <= 600))
+        && isOptionalString(data, 'creator', 1, 128)
+        && isOptionalString(data, 'createdAt', 1, 64);
+    }
+
+    function isValidSubscription(data) {
+      return hasOnlyAllowedFields(data, [
+          'desc', 'amount', 'category', 'method', 'bank', 'dayOfMonth',
+          'startDate', 'active', 'cancelledAt', 'creator', 'createdAt'
+        ])
+        && hasRequiredFields(data, ['desc', 'amount'])
+        && isValidString(data.desc, 1, 200)
+        && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
+        && isOptionalString(data, 'category', 0, 100)
+        && isOptionalString(data, 'method', 0, 100)
+        && isOptionalString(data, 'bank', 0, 100)
+        && isOptionalNumber(data, 'dayOfMonth', 1, 31)
+        && isOptionalString(data, 'startDate', 0, 32)
+        && (!('active' in data) || data.active is bool)
+        && isOptionalStringOrNull(data, 'cancelledAt', 0, 64)
+        && isOptionalString(data, 'creator', 1, 128)
+        && isOptionalString(data, 'createdAt', 1, 64);
+    }
+
+    function isValidSharedSubDoc(col, data) {
+      return (col == 'transactions' && isValidTransaction(data))
+        || (col == 'savings' && isValidSaving(data))
+        || (col == 'loans' && isValidLoan(data))
+        || (col == 'subscriptions' && isValidSubscription(data));
+    }
+
+    function isValidSharedSpaceMeta(data) {
+      return hasOnlyAllowedFields(data, ['createdBy', 'members', 'memberNames', 'createdAt'])
+        && hasRequiredFields(data, ['createdBy', 'members', 'memberNames', 'createdAt'])
+        && isValidString(data.createdBy, 1, 128)
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && isValidString(data.members[0], 1, 128)
+        && (data.members.size() == 1 || isValidString(data.members[1], 1, 128))
+        && data.memberNames is map
+        && data.memberNames.size() >= 1
+        && data.memberNames.size() <= 2
+        && isValidString(data.createdAt, 1, 64);
+    }
+
+    function isValidRegistryDoc(data) {
+      return hasOnlyAllowedFields(data, ['uid', 'name', 'email', 'cpf', 'createdAt', 'lastLogin'])
+        && hasRequiredFields(data, ['uid', 'name', 'email', 'lastLogin'])
+        && isValidString(data.uid, 1, 128)
+        && isValidString(data.name, 1, 150)
+        && isValidString(data.email, 0, 254)
+        && isOptionalString(data, 'cpf', 0, 20)
+        && isOptionalString(data, 'createdAt', 1, 64)
+        && isValidString(data.lastLogin, 1, 64);
+    }
+
+    function isValidCpfIndexDoc(data) {
+      return hasOnlyAllowedFields(data, ['uid', 'createdAt'])
+        && hasRequiredFields(data, ['uid'])
+        && isValidString(data.uid, 1, 128)
+        && isOptionalString(data, 'createdAt', 1, 64);
+    }
+
+    function isValidLogDoc(data) {
+      return hasOnlyAllowedFields(data, [
+          'type', 'uid', 'email', 'name', 'message', 'userAgent', 'timestamp'
+        ])
+        && hasRequiredFields(data, ['type', 'uid', 'timestamp'])
+        && data.type in [
+          'user_registered', 'user_login_email', 'user_login_google',
+          'user_logout', 'error'
+        ]
+        && isValidString(data.uid, 1, 128)
+        && isOptionalString(data, 'email', 0, 254)
+        && isOptionalString(data, 'name', 0, 150)
+        && isOptionalString(data, 'message', 0, 500)
+        && isOptionalString(data, 'userAgent', 0, 200)
+        && isValidString(data.timestamp, 1, 64);
+    }
+
+    // =========================================================================
+    // 1. Personal User Data (Owner Only)
+    // =========================================================================
+
+    match /artifacts/{appId}/users/{userId} {
+      // Structured financial subcollections with domain validation
+      match /transactions/{docId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidTransaction(request.resource.data)
+          && (!('creator' in request.resource.data) || request.resource.data.creator == request.auth.uid);
+        allow update: if isOwner(userId)
+          && isValidTransaction(request.resource.data)
+          && areImmutableFieldsUnchanged(['creator', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /savings/{docId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidSaving(request.resource.data)
+          && (!('creator' in request.resource.data) || request.resource.data.creator == request.auth.uid);
+        allow update: if isOwner(userId)
+          && isValidSaving(request.resource.data)
+          && areImmutableFieldsUnchanged(['creator', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /loans/{docId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidLoan(request.resource.data)
+          && (!('creator' in request.resource.data) || request.resource.data.creator == request.auth.uid);
+        allow update: if isOwner(userId)
+          && isValidLoan(request.resource.data)
+          && areImmutableFieldsUnchanged(['creator', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /subscriptions/{docId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidSubscription(request.resource.data)
+          && (!('creator' in request.resource.data) || request.resource.data.creator == request.auth.uid);
+        allow update: if isOwner(userId)
+          && isValidSubscription(request.resource.data)
+          && areImmutableFieldsUnchanged(['creator', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      // Additional personal subcollections (clients, accounts, rules)
+      match /{col}/{docId} {
+        allow read: if isOwner(userId) && col in ['clients', 'accounts', 'rules'];
+        allow create, update: if isOwner(userId)
+          && col in ['clients', 'accounts', 'rules']
+          && isValidOwnerDoc(request.resource.data);
+        allow delete: if isOwner(userId) && col in ['clients', 'accounts', 'rules'];
+      }
+
+      // User settings documents (settings/prefs, settings/cards)
+      match /settings/{settingId} {
+        allow read: if isOwner(userId) && settingId in ['prefs', 'cards'];
+        allow create, update: if isOwner(userId)
+          && settingId in ['prefs', 'cards']
+          && isValidOwnerDoc(request.resource.data);
+        allow delete: if isOwner(userId) && settingId in ['prefs', 'cards'];
+      }
+    }
+
+    // =========================================================================
+    // 2. Shared Spaces (Max 2 Members)
+    // =========================================================================
+
+    match /artifacts/{appId}/sharedSpaces/{spaceId}/info/meta {
+      // Single-doc get allowed for invite-code lookup; list denied to block enumeration
+      allow get: if isAuthenticated();
+      allow list: if false;
+
+      allow create: if isAuthenticated()
+        && isValidSharedSpaceMeta(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.members.size() == 1
+        && request.resource.data.members[0] == request.auth.uid
+        && request.resource.data.memberNames.keys().hasOnly([request.auth.uid])
+        && isValidString(request.resource.data.memberNames[request.auth.uid], 1, 100);
+
+      allow update: if isAuthenticated()
+        && isValidSharedSpaceMeta(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && areImmutableFieldsUnchanged(['createdBy', 'createdAt'])
+        && resource.data.createdBy in request.resource.data.members
+        && (
+          // (a) Existing member updating metadata (max 2 members)
+          (request.auth.uid in resource.data.members
+            && request.resource.data.members.size() <= 2)
+          ||
+          // (b) New member joining a space with fewer than 2 members
+          (resource.data.members.size() < 2
+            && !(request.auth.uid in resource.data.members)
+            && request.auth.uid in request.resource.data.members
+            && request.resource.data.members.hasAll(resource.data.members)
+            && request.resource.data.members.size() == resource.data.members.size() + 1
+            && isValidString(request.resource.data.memberNames[request.auth.uid], 1, 100))
+        );
+
+      allow delete: if isAuthenticated()
+        && resource.data.createdBy == request.auth.uid;
+    }
+
+    match /artifacts/{appId}/sharedSpaces/{spaceId}/{col}/{docId} {
+      allow read: if col in ['transactions', 'savings', 'loans', 'subscriptions']
+        && isSpaceMember(appId, spaceId);
+
+      allow create: if col in ['transactions', 'savings', 'loans', 'subscriptions']
+        && isSpaceMember(appId, spaceId)
+        && isValidSharedSubDoc(col, request.resource.data)
+        && (!('creator' in request.resource.data) || request.resource.data.creator == request.auth.uid);
+
+      allow update: if col in ['transactions', 'savings', 'loans', 'subscriptions']
+        && isSpaceMember(appId, spaceId)
+        && isValidSharedSubDoc(col, request.resource.data)
+        && areImmutableFieldsUnchanged(['creator', 'createdAt']);
+
+      allow delete: if col in ['transactions', 'savings', 'loans', 'subscriptions']
+        && isSpaceMember(appId, spaceId);
+    }
+
+    // =========================================================================
+    // 3. User Registry (Admin Panel)
+    // =========================================================================
+
+    match /artifacts/{appId}/registry/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isOwner(uid)
+        && isValidRegistryDoc(request.resource.data)
+        && uidUnchanged()
+        && request.resource.data.uid == request.auth.uid;
+
+      allow update: if isOwner(uid)
+        && isValidRegistryDoc(request.resource.data)
+        && uidNotModified()
+        && request.resource.data.uid == request.auth.uid
+        && (!('createdAt' in resource.data)
+            || request.resource.data.createdAt == resource.data.createdAt);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 4. Privacy-Safe CPF Uniqueness Index (SHA-256 Hash Keyed)
+    // =========================================================================
+
+    match /artifacts/{appId}/cpfIndex/{cpfHash} {
+      // Single-doc get allows uniqueness check without listing or exposing raw CPFs
+      allow get: if isAuthenticated();
+      allow list: if false;
+
+      allow create: if isAuthenticated()
+        && isValidCpfHash(cpfHash)
+        && isValidCpfIndexDoc(request.resource.data)
+        && request.resource.data.uid == request.auth.uid;
+
+      allow update: if isAuthenticated()
+        && resource.data.uid == request.auth.uid
+        && isValidCpfIndexDoc(request.resource.data)
+        && request.resource.data.uid == resource.data.uid;
+
+      allow delete: if isAuthenticated()
+        && resource.data.uid == request.auth.uid;
+    }
+
+    // =========================================================================
+    // 5. System Audit Logs (Append-Only for Users, Read-Only for Admins)
+    // =========================================================================
+
+    match /artifacts/{appId}/logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAuthenticated()
+        && isValidLogDoc(request.resource.data)
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 6. Default Deny All Other Paths
+    // =========================================================================
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

@@ -1,15 +1,16 @@
 /**
  * OpenFinanceService — camada de acesso à API REST do Pluggy.ai.
- * Gere autenticação, contas, transações e normalização para o formato interno.
+ * Suporta modo Proxy seguro via Cloud Functions (pluggyProxy) e fallback dev local.
  */
-import { pluggyConfig } from '../config.js';
+import { httpsCallable } from 'firebase/functions';
+import { functions } from '../firebase.js';
+import { pluggyConfig, USE_CLOUD_FUNCTIONS } from '../config.js';
+import { DateUtils } from '../utils/DateUtils.js';
+import { matchCategorizationRule } from '../models/RuleModel.js';
+import { state } from '../state.js';
 
 const BASE = 'https://api.pluggy.ai';
 
-/**
- * Mapeamento de categorias Pluggy → categorias da aplicação.
- * Categorias não mapeadas ficam como 'Outros'.
- */
 const CAT_MAP = {
     'FOOD_AND_BEVERAGE':        'Alimentação',
     'GROCERIES':                'Alimentação',
@@ -25,16 +26,13 @@ const CAT_MAP = {
     'EDUCATION':                'Educação',
     'CLOTHING_AND_ACCESSORIES': 'Vestuário',
     'SERVICES':                 'Serviços',
-    'INCOME':                   'Receita',
-    'SALARY':                   'Receita',
+    'INCOME':                   'Salário',
+    'SALARY':                   'Salário',
 };
 
-/**
- * Mapeamento de métodos de pagamento Pluggy → métodos da aplicação.
- */
 const METHOD_MAP = {
     'DEBIT':  'Cartão Débito',
-    'CREDIT': 'Cartão Crédito',
+    'CREDIT': 'Cartão',
     'PIX':    'Dinheiro/Pix',
     'TED':    'Dinheiro/Pix',
     'DOC':    'Dinheiro/Pix',
@@ -42,18 +40,16 @@ const METHOD_MAP = {
 };
 
 export const OpenFinanceService = {
-    /** @type {string|null} API key em cache após autenticação bem-sucedida */
     _apiKey: null,
 
-    /**
-     * Autentica com o Pluggy usando clientId e clientSecret do config.js.
-     * A API key é cacheada para evitar autenticações repetidas.
-     * @returns {Promise<string>} apiKey
-     */
+    _useProxy() {
+        return USE_CLOUD_FUNCTIONS && (!pluggyConfig.clientId || !pluggyConfig.clientSecret);
+    },
+
     async _authenticate() {
         if (this._apiKey) return this._apiKey;
         if (!pluggyConfig.clientId || !pluggyConfig.clientSecret) {
-            throw new Error('Credenciais Pluggy não configuradas. Adiciona clientId e clientSecret em js/config.js.');
+            throw new Error('Credenciais Pluggy não configuradas. Configura Cloud Functions ou VITE_PLUGGY_* em .env.local.');
         }
         const res = await fetch(`${BASE}/auth`, {
             method:  'POST',
@@ -69,11 +65,12 @@ export const OpenFinanceService = {
         return this._apiKey;
     },
 
-    /**
-     * Obtém o connect token efémero necessário para abrir o widget Pluggy Connect.
-     * @returns {Promise<string>} accessToken
-     */
     async getConnectToken() {
+        if (this._useProxy()) {
+            const fn  = httpsCallable(functions, 'pluggyProxy');
+            const res = await fn({ action: 'connectToken' });
+            return res.data.accessToken;
+        }
         const apiKey = await this._authenticate();
         const res    = await fetch(`${BASE}/connect_token`, {
             method:  'POST',
@@ -85,14 +82,14 @@ export const OpenFinanceService = {
         return data.accessToken;
     },
 
-    /**
-     * Lista as contas associadas a um item (banco ligado).
-     * @param {string} itemId - ID do item retornado pelo widget
-     * @returns {Promise<Array>} lista de contas
-     */
     async getAccounts(itemId) {
+        if (this._useProxy()) {
+            const fn  = httpsCallable(functions, 'pluggyProxy');
+            const res = await fn({ action: 'accounts', itemId });
+            return res.data.results || [];
+        }
         const apiKey = await this._authenticate();
-        const res    = await fetch(`${BASE}/accounts?itemId=${itemId}`, {
+        const res    = await fetch(`${BASE}/accounts?itemId=${encodeURIComponent(itemId)}`, {
             headers: { 'X-API-KEY': apiKey }
         });
         if (!res.ok) throw new Error('Erro ao listar contas.');
@@ -100,14 +97,12 @@ export const OpenFinanceService = {
         return data.results || [];
     },
 
-    /**
-     * Obtém as transações de uma conta num determinado período.
-     * @param {string} accountId
-     * @param {string} from - data inicial ISO (YYYY-MM-DD)
-     * @param {string} to   - data final ISO (YYYY-MM-DD)
-     * @returns {Promise<Array>} lista de transações brutas do Pluggy
-     */
     async getTransactions(accountId, from, to) {
+        if (this._useProxy()) {
+            const fn  = httpsCallable(functions, 'pluggyProxy');
+            const res = await fn({ action: 'transactions', accountId, from, to });
+            return res.data.results || [];
+        }
         const apiKey = await this._authenticate();
         const params = new URLSearchParams({ accountId, from, to, pageSize: '500' });
         const res    = await fetch(`${BASE}/transactions?${params}`, {
@@ -118,25 +113,25 @@ export const OpenFinanceService = {
         return data.results || [];
     },
 
-    /**
-     * Converte uma transação bruta do Pluggy para o formato interno da aplicação.
-     * @param {Object} t - transação bruta
-     * @param {string} bankName - nome do banco (para o campo bank)
-     * @returns {Object} transação normalizada
-     */
     normalize(t, bankName = '') {
+        const desc     = t.description || t.descriptionRaw || 'Transação';
         const isCredit = t.type === 'CREDIT' || t.creditData != null;
-        const category = isCredit ? 'Receita' : (CAT_MAP[t.category] || 'Outros');
-        const method   = METHOD_MAP[t.paymentData?.paymentMethod] || 'Dinheiro/Pix';
+        const rule     = matchCategorizationRule(desc, state.rules);
+        const txType   = rule?.type || (isCredit ? 'income' : 'expense');
+        const category = rule?.category || (isCredit ? 'Salário' : (CAT_MAP[t.category] || 'Outros'));
+        const method   = rule?.method   || METHOD_MAP[t.paymentData?.paymentMethod] || 'Dinheiro/Pix';
         const amount   = Math.abs(parseFloat(t.amount) || 0);
-        const monthKey = (t.date || new Date().toISOString()).slice(0, 7);
+        const date     = t.date ? String(t.date).slice(0, 10) : DateUtils.today();
+        const monthKey = DateUtils.toMonthKey(date);
 
         return {
-            desc:     t.description || t.descriptionRaw || 'Transação',
+            desc,
             amount,
+            type:     txType,
             category,
             method,
-            bank:     bankName,
+            bank:     rule?.bank || bankName,
+            date,
             monthKey,
             paid:     true,
             clientId: ''

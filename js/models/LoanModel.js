@@ -1,12 +1,14 @@
 /**
  * LoanModel — CRUD de empréstimos no Firestore.
- * Suporta modo pessoal (users/{uid}/loans) e partilhado (sharedSpaces/{spaceId}/loans).
+ * Suporta direção ('lent' A Receber / 'borrowed' A Pagar), juros simples ou compostos (Tabela Price),
+ * e modo pessoal / partilhado.
  */
 import { db } from '../firebase.js';
 import { APP_ID } from '../config.js';
+import { DateUtils } from '../utils/DateUtils.js';
 import {
     collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, arrayRemove
-} from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+} from 'firebase/firestore';
 
 const getRef = (uid, spaceId = null) => spaceId
     ? collection(db, 'artifacts', APP_ID, 'sharedSpaces', spaceId, 'loans')
@@ -19,15 +21,19 @@ const getDocRef = (uid, id, spaceId = null) => spaceId
 export const LoanModel = {
     async add(uid, {
         debtor, amount, interestRate = 0,
-        startDate = '', dueDate = '',
+        interestType = 'simple',
+        direction    = 'lent',
+        startDate    = '', dueDate = '',
         installments = 1, paymentDay = null,
-        paymentType = 'Saldo',
-        method = 'Dinheiro', notes = ''
+        paymentType  = 'Saldo',
+        method       = 'Dinheiro', notes = ''
     }, spaceId = null) {
         await addDoc(getRef(uid, spaceId), {
             debtor,
             amount:       parseFloat(amount),
             interestRate: parseFloat(interestRate) || 0,
+            interestType: interestType === 'compound' ? 'compound' : 'simple',
+            direction:    direction === 'borrowed' ? 'borrowed' : 'lent',
             startDate,
             dueDate,
             installments: Math.max(1, parseInt(installments) || 1),
@@ -35,9 +41,9 @@ export const LoanModel = {
             paymentType,
             method,
             notes,
-            paidMonths: [],
-            creator:   uid,
-            createdAt: new Date().toISOString()
+            paidMonths:   [],
+            creator:      uid,
+            createdAt:    new Date().toISOString()
         });
     },
 
@@ -45,14 +51,6 @@ export const LoanModel = {
         await updateDoc(getDocRef(uid, id, spaceId), data);
     },
 
-    /**
-     * Alterna o estado pago/pendente de um empréstimo para um mês específico.
-     * @param {string} uid
-     * @param {string} id
-     * @param {boolean} isPaidForMonth - true se já estava pago neste mês
-     * @param {string} monthKey - YYYY-MM do mês a alternar
-     * @param {string|null} spaceId
-     */
     async togglePaidForMonth(uid, id, isPaidForMonth, monthKey, spaceId = null) {
         const docRef = getDocRef(uid, id, spaceId);
         if (isPaidForMonth) {
@@ -77,11 +75,39 @@ export const LoanModel = {
         );
     },
 
-    calcTotal(amount, rate, startDate, dueDate) {
+    /**
+     * Calcula o valor total do empréstimo (principal + juros).
+     * Suporta 'simple' (juros simples) e 'compound' (Tabela Price / juros compostos).
+     */
+    calcTotal(amount, rate, startDate, dueDate, { interestType = 'simple', installments = 1 } = {}) {
         const a = parseFloat(amount) || 0;
-        if (!rate || !startDate || !dueDate) return a;
-        const ms     = new Date(dueDate) - new Date(startDate);
-        const months = Math.max(1, Math.round(ms / (1000 * 60 * 60 * 24 * 30)));
-        return a * (1 + (parseFloat(rate) / 100) * months);
+        const r = (parseFloat(rate) || 0) / 100;
+        if (!r || a <= 0) return a;
+
+        const n = (startDate && dueDate && startDate <= dueDate)
+            ? DateUtils.monthsBetween(startDate, dueDate)
+            : Math.max(1, parseInt(installments) || 1);
+
+        if (interestType === 'compound') {
+            if (n <= 1) return a * (1 + r);
+            // Tabela Price: PMT = a * [r(1+r)^n / ((1+r)^n - 1)], Total = PMT * n
+            const factor = Math.pow(1 + r, n);
+            const pmt    = a * (r * factor) / (factor - 1);
+            return pmt * n;
+        }
+
+        // Juros simples
+        return a * (1 + r * n);
+    },
+
+    /** Calcula quanto falta pagar considerando parcelas já quitadas */
+    calcRemaining(loan) {
+        const total        = this.calcTotal(loan.amount, loan.interestRate, loan.startDate, loan.dueDate, {
+            interestType: loan.interestType || 'simple',
+            installments: loan.installments || 1
+        });
+        const installments = Math.max(1, loan.installments || 1);
+        const paidCount    = Math.min(installments, (loan.paidMonths || []).length);
+        return Math.max(0, total * ((installments - paidCount) / installments));
     }
 };

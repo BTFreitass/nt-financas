@@ -1,0 +1,18 @@
+{
+  "name": "NT Finanças — Gestão Financeira Inteligente",
+  "short_name": "NT Finanças",
+  "description": "Controle financeiro pessoal e compartilhado com IA, cartões, cofrinhos, empréstimos e análises.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#4f46e5",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/NT.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
