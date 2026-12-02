@@ -1,10 +1,48 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap');
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ===== DESIGN TOKENS ===== */
+:root {
+    --surface-bg: #f3f6fc;
+    --surface-card: rgba(255, 255, 255, 0.92);
+    --surface-subtle: #f8fafc;
+    --border-subtle: rgba(148, 163, 184, 0.22);
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -6px rgba(15, 23, 42, 0.07);
+    --shadow-card-hover: 0 4px 12px rgba(15, 23, 42, 0.06), 0 16px 32px -8px rgba(79, 70, 229, 0.12);
+}
+
+/* ===== BASE ===== */
+html {
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: var(--surface-bg);
+    background-image:
+        radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.08) 0px, transparent 50%),
+        radial-gradient(at 100% 0%, rgba(16, 185, 129, 0.06) 0px, transparent 45%),
+        radial-gradient(at 50% 100%, rgba(139, 92, 246, 0.05) 0px, transparent 50%);
+    background-attachment: fixed;
+    overflow-x: hidden;
+    transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+h1, h2, h3, .font-display, .money-value {
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+}
+
+.money-value {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+}
+
 /* ===== MODO PRIVACIDADE ===== */
 html.privacy-mode .money-value {
-    filter: blur(8px);
+    filter: blur(9px);
     user-select: none;
     transition: filter 0.2s ease;
 }
@@ -12,378 +50,295 @@ html.privacy-mode .money-value:hover {
     filter: blur(4px);
 }
 
-/* ===== BASE ===== */
-body {
-    font-family: 'Inter', sans-serif;
-    background-color: #f8fafc;
-    overflow-x: hidden;
-    transition: background-color 0.3s, color 0.3s;
+/* ===== GLASS NAVBAR & TABS ===== */
+.glass-nav {
+    background: rgba(255, 255, 255, 0.82);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid rgba(226, 232, 240, 0.8);
 }
 
-/* ===== SOMBRAS E BADGES ===== */
+.glass-subnav {
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid rgba(226, 232, 240, 0.7);
+}
+
+/* ===== CARDS & SURFACES ===== */
 .card-shadow {
-    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+    box-shadow: var(--shadow-card);
+    transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
+    animation: fadeInUp 0.35s ease both;
 }
 
+.kpi-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-card-hover);
+}
+
+.ai-hero-card {
+    background: linear-gradient(135deg, #ffffff 0%, #f5f7ff 55%, #eef2ff 100%);
+    border: 1px solid rgba(99, 102, 241, 0.2);
+    box-shadow: 0 12px 32px -12px rgba(79, 70, 229, 0.16);
+}
+
+.ai-chip {
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid rgba(99, 102, 241, 0.18);
+    color: #4f46e5;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 999px;
+    transition: all 0.18s ease;
+    cursor: pointer;
+}
+.ai-chip:hover {
+    background: #4f46e5;
+    color: #ffffff;
+    border-color: #4f46e5;
+    transform: translateY(-1px);
+}
+
+/* ===== CARD HERO SALDO PREVISTO ===== */
+.final-balance-card {
+    background: linear-gradient(135deg, #1e1b4b 0%, #312e81 48%, #4f46e5 100%);
+    position: relative;
+    overflow: hidden;
+    box-shadow: 0 16px 34px -10px rgba(79, 70, 229, 0.45);
+}
+.final-balance-card::before {
+    content: "";
+    position: absolute;
+    top: -40%;
+    right: -25%;
+    width: 140px;
+    height: 140px;
+    border-radius: 999px;
+    background: radial-gradient(circle, rgba(167, 139, 250, 0.4) 0%, transparent 70%);
+    pointer-events: none;
+}
+
+/* ===== BADGES & TABELA ===== */
 .bank-badge {
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     background-color: #f1f5f9;
     color: #475569;
-    font-size: 9px;
-    padding: 2px 6px;
-    border-radius: 4px;
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 999px;
     font-weight: 700;
+    letter-spacing: 0.02em;
     text-transform: uppercase;
 }
 
-/* ===== LINHAS DA TABELA ===== */
 .income-row {
-    background-color: #ecfdf5;
-    border-left: 4px solid #10b981;
+    background-color: rgba(236, 253, 245, 0.72);
+    border-left: 3px solid #10b981;
 }
 
 .paid-row {
-    background-color: #f1f5f9;
-    opacity: 0.7;
+    background-color: rgba(248, 250, 252, 0.75);
+    opacity: 0.72;
 }
 
 /* ===== MODAIS ===== */
 .modal-overlay {
-    background-color: rgba(15, 23, 42, 0.6);
-    backdrop-filter: blur(8px);
+    background-color: rgba(15, 23, 42, 0.58);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+
+.modal-overlay > div {
+    animation: modalPop 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* ===== ECRÃS DE AUTENTICAÇÃO / BLOQUEIO ===== */
 #auth-screen {
-    background: radial-gradient(circle at top right, #4f46e5, #1e293b);
+    background:
+        radial-gradient(circle at 15% 20%, rgba(99, 102, 241, 0.45) 0%, transparent 45%),
+        radial-gradient(circle at 85% 15%, rgba(16, 185, 129, 0.28) 0%, transparent 40%),
+        radial-gradient(circle at 75% 85%, rgba(139, 92, 246, 0.35) 0%, transparent 45%),
+        linear-gradient(145deg, #0b1120 0%, #111827 55%, #1e1b4b 100%);
+}
+
+.auth-card {
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(20px);
+    box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.2);
 }
 
 .lock-screen-gradient {
-    background: radial-gradient(circle at bottom left, #1e293b, #0f172a);
+    background:
+        radial-gradient(circle at 20% 80%, rgba(99, 102, 241, 0.35) 0%, transparent 45%),
+        radial-gradient(circle at 80% 20%, rgba(16, 185, 129, 0.2) 0%, transparent 40%),
+        linear-gradient(160deg, #070b14 0%, #0f172a 60%, #1e1b4b 100%);
 }
 
-/* ===== CARD DE SALDO PREVISTO ===== */
-.final-balance-card {
-    background: linear-gradient(135deg, #1e293b 0%, #334155 100%);
+/* ===== ANIMAÇÕES ===== */
+@keyframes fadeInUp {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes modalPop {
+    from { opacity: 0; transform: scale(0.95) translateY(8px); }
+    to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* ===== SCROLLBAR ===== */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.45); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.7); }
+
+/* ===== VALIDAÇÃO ===== */
+.input-error {
+    border-color: #f43f5e !important;
+    box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.2) !important;
 }
 
 /* ===== MOBILE-FIRST ===== */
-
-/* Navbar: em mobile oculta itens menos críticos e usa overflow horizontal */
 @media (max-width: 639px) {
-    /* Botões de modo pessoal/partilhado ficam mais compactos */
     #btn-mode-personal,
     #btn-mode-shared {
         font-size: 9px;
         padding: 4px 8px;
     }
+    #sync-status { display: none; }
+    #btn-open-finance span:last-child { display: none; }
+    #btn-open-finance { padding: 7px 10px; }
 
-    /* Status Ollama: oculta em mobile para poupar espaço */
-    #sync-status {
-        display: none;
-    }
-
-    /* Navbar scroll horizontal se necessário */
-    nav .flex.items-center.gap-3.flex-wrap {
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        -webkit-overflow-scrolling: touch;
-        scrollbar-width: none;
-        padding-bottom: 2px;
-    }
-    nav .flex.items-center.gap-3.flex-wrap::-webkit-scrollbar {
-        display: none;
-    }
-
-    /* Botão Open Finance: só ícone em mobile */
-    #btn-open-finance span:last-child {
-        display: none;
-    }
-    #btn-open-finance {
-        padding: 6px 10px;
-    }
-
-    /* Cards de métricas: 2 colunas em mobile */
     .grid.grid-cols-2.sm\:grid-cols-3.lg\:grid-cols-5 {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-
-    /* Formulário manual: sempre 1 coluna em mobile */
-    #finance-form {
-        grid-template-columns: 1fr !important;
-    }
-
-    /* Modais: ocupam toda a largura e altura em mobile */
-    .modal-overlay > div {
-        border-radius: 1.5rem;
-        max-height: 95vh;
-    }
-
-    /* Tabela: remove padding excessivo */
-    table {
-        font-size: 13px;
-    }
-
-    /* Resumo mês: botões empilham */
-    .flex.flex-wrap.gap-2 button {
-        font-size: 9px;
-        padding: 6px 10px;
-    }
+    #finance-form { grid-template-columns: 1fr !important; }
+    .modal-overlay > div { border-radius: 1.5rem; max-height: 95vh; }
+    table { font-size: 13px; }
+    #analytics-global-stats .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* Tablets (640–1023px): ajustes intermédios */
-@media (min-width: 640px) and (max-width: 1023px) {
-    /* Gráficos com menos altura para caber no layout de 2 colunas */
-    .h-56 {
-        height: 180px;
-    }
-}
-
-/* ===== ANIMAÇÕES ===== */
-@keyframes fadeInUp {
-    from { opacity: 0; transform: translateY(12px); }
-    to   { opacity: 1; transform: translateY(0); }
-}
-
-/* Cards de métricas entram com animação */
-.card-shadow {
-    animation: fadeInUp 0.35s ease both;
-}
-
-/* ===== SCROLLBAR PERSONALIZADA ===== */
-::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-}
-::-webkit-scrollbar-track {
-    background: transparent;
-}
-::-webkit-scrollbar-thumb {
-    background: #cbd5e1;
-    border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-    background: #94a3b8;
-}
-
-/* ===== DARK MODE ===== */
+/* ===== DARK MODE (FINTECH OBSIDIAN) ===== */
 html.dark body {
-    background-color: #0f172a;
+    background-color: #070b14;
+    background-image:
+        radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.14) 0px, transparent 50%),
+        radial-gradient(at 100% 0%, rgba(16, 185, 129, 0.08) 0px, transparent 45%),
+        radial-gradient(at 50% 100%, rgba(139, 92, 246, 0.08) 0px, transparent 50%);
     color: #e2e8f0;
 }
 
-html.dark nav,
+html.dark .glass-nav {
+    background: rgba(15, 23, 42, 0.82) !important;
+    border-color: rgba(51, 65, 85, 0.7) !important;
+}
+
+html.dark .glass-subnav {
+    background: rgba(15, 23, 42, 0.72) !important;
+    border-color: rgba(51, 65, 85, 0.6) !important;
+}
+
 html.dark .dark-card,
 html.dark .bg-white {
-    background-color: #1e293b !important;
-    border-color: #334155 !important;
+    background-color: #0f172a !important;
+    border-color: #1e293b !important;
+}
+
+html.dark .ai-hero-card {
+    background: linear-gradient(135deg, #0f172a 0%, #171c3a 60%, #1e1b4b 100%) !important;
+    border-color: rgba(99, 102, 241, 0.35) !important;
+}
+
+html.dark .ai-chip {
+    background: rgba(30, 41, 59, 0.85);
+    border-color: rgba(129, 140, 248, 0.3);
+    color: #a5b4fc;
+}
+html.dark .ai-chip:hover {
+    background: #6366f1;
+    color: #ffffff;
 }
 
 html.dark .bg-slate-50,
-html.dark .bg-slate-50\/50 {
-    background-color: #162032 !important;
+html.dark .bg-slate-50\/50,
+html.dark .bg-slate-50\/60 {
+    background-color: #162033 !important;
 }
+
+html.dark .bg-slate-100 { background-color: #1e293b !important; }
+html.dark .bg-slate-200 { background-color: #334155 !important; }
 
 html.dark .text-slate-800,
-html.dark .text-slate-900 {
-    color: #e2e8f0 !important;
-}
+html.dark .text-slate-900 { color: #f1f5f9 !important; }
 
 html.dark .text-slate-600,
-html.dark .text-slate-700 {
-    color: #94a3b8 !important;
-}
+html.dark .text-slate-700 { color: #cbd5e1 !important; }
 
 html.dark .text-slate-400,
-html.dark .text-slate-500 {
-    color: #64748b !important;
-}
+html.dark .text-slate-500 { color: #94a3b8 !important; }
 
+html.dark .border-slate-50,
 html.dark .border-slate-100,
-html.dark .border-slate-200 {
-    border-color: #334155 !important;
-}
-
-html.dark .bg-slate-100 {
-    background-color: #334155 !important;
-}
-
-html.dark .bg-indigo-50 {
-    background-color: #1e1b4b !important;
-}
+html.dark .border-slate-200 { border-color: #1e293b !important; }
 
 html.dark input,
 html.dark select,
 html.dark textarea {
-    background-color: #1e293b !important;
+    background-color: #162033 !important;
     border-color: #334155 !important;
-    color: #e2e8f0 !important;
+    color: #f1f5f9 !important;
 }
 
 html.dark input::placeholder,
-html.dark textarea::placeholder {
-    color: #475569 !important;
-}
+html.dark textarea::placeholder { color: #64748b !important; }
 
 html.dark .income-row {
-    background-color: #052e16 !important;
+    background-color: rgba(6, 78, 59, 0.28) !important;
     border-left-color: #10b981;
 }
 
 html.dark .paid-row {
-    background-color: #1e293b !important;
-    opacity: 0.6;
+    background-color: rgba(15, 23, 42, 0.6) !important;
+    opacity: 0.62;
 }
 
 html.dark .bank-badge {
-    background-color: #334155;
-    color: #94a3b8;
+    background-color: #1e293b;
+    color: #cbd5e1;
 }
 
-html.dark tr:hover td {
-    background-color: #162032 !important;
-}
+html.dark tr:hover td { background-color: rgba(30, 41, 59, 0.45) !important; }
 
-html.dark .hover\:bg-slate-50\/50:hover {
-    background-color: #162032 !important;
-}
+html.dark .bg-indigo-50,
+html.dark .bg-indigo-100 { background-color: rgba(49, 46, 129, 0.45) !important; }
+html.dark .border-indigo-100,
+html.dark .border-indigo-200 { border-color: rgba(99, 102, 241, 0.35) !important; }
 
-/* Dark mode — cofrinhos e empréstimos */
-html.dark .bg-slate-50.rounded-2xl {
-    background-color: #1e293b !important;
-}
+html.dark .bg-emerald-50,
+html.dark .bg-emerald-50\/50,
+html.dark .bg-emerald-100 { background-color: rgba(6, 78, 59, 0.4) !important; }
+html.dark .border-emerald-100,
+html.dark .border-emerald-200 { border-color: rgba(16, 185, 129, 0.3) !important; }
 
-html.dark .bg-amber-50 {
-    background-color: #1c1008 !important;
-}
+html.dark .bg-rose-50,
+html.dark .bg-rose-100 { background-color: rgba(136, 19, 55, 0.35) !important; }
+html.dark .border-rose-100,
+html.dark .border-rose-200 { border-color: rgba(244, 63, 94, 0.3) !important; }
 
-html.dark .bg-emerald-50\/50 {
-    background-color: #052e16 !important;
-}
+html.dark .bg-amber-50,
+html.dark .bg-amber-100 { background-color: rgba(120, 53, 15, 0.35) !important; }
+html.dark .border-amber-100,
+html.dark .border-amber-200 { border-color: rgba(245, 158, 11, 0.3) !important; }
 
-html.dark .bg-rose-50 {
-    background-color: #1f0a0a !important;
-}
-
-/* Dark mode — espaço partilhado (violeta) */
-html.dark .bg-violet-50 {
-    background-color: #1e1b3a !important;
-}
-
+html.dark .bg-violet-50,
+html.dark .bg-violet-100 { background-color: rgba(76, 29, 149, 0.4) !important; }
 html.dark .border-violet-100,
-html.dark .border-violet-200 {
-    border-color: #4c1d95 !important;
-}
-
-html.dark .text-violet-700 {
-    color: #a78bfa !important;
-}
-
-html.dark .bg-violet-100 {
-    background-color: #2e1065 !important;
-}
-
-/* Dark mode — barras de metas */
-html.dark .bg-slate-100.rounded-full {
-    background-color: #334155 !important;
-}
-
-/* Dark mode — budget-bars container */
-html.dark #budget-bars .bg-slate-100 {
-    background-color: #334155 !important;
-}
-
-/* Dark mode — sidebar inputs */
-html.dark #budget-goals-list input[type="number"] {
-    background-color: #1e293b !important;
-    border-color: #334155 !important;
-    color: #e2e8f0 !important;
-}
-
-/* Dark mode — new-cat-row */
-html.dark .bg-indigo-50.border-2 {
-    background-color: #1e1b4b !important;
-    border-color: #4338ca !important;
-}
-
-/* Dark mode — analytics stat cards */
-html.dark .bg-emerald-50 {
-    background-color: #052e16 !important;
-}
-
-html.dark .border-emerald-100 {
-    border-color: #064e1a !important;
-}
-
-html.dark .bg-emerald-100 {
-    background-color: #064e1a !important;
-}
-
-html.dark .bg-indigo-100 {
-    background-color: #1e1b4b !important;
-}
-
-html.dark .border-indigo-100 {
-    border-color: #312e81 !important;
-}
-
-html.dark .bg-rose-100 {
-    background-color: #2d0a0a !important;
-}
-
-html.dark .border-rose-100 {
-    border-color: #450a0a !important;
-}
-
-html.dark .bg-amber-100 {
-    background-color: #2d1a00 !important;
-}
-
-html.dark .border-amber-100 {
-    border-color: #451a00 !important;
-}
-
-html.dark .text-amber-700 {
-    color: #fbbf24 !important;
-}
-
-/* Dark mode — client type badges */
-html.dark .bg-blue-50 {
-    background-color: #0c1a2e !important;
-}
-
-html.dark .bg-purple-50 {
-    background-color: #1a0d2e !important;
-}
-
-/* Analytics section: 2 colunas em mobile para o grid de 5 stats */
-@media (max-width: 639px) {
-    #analytics-global-stats .grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    #analytics-section,
-    #admin-section {
-        padding: 0 !important;
-    }
-}
-
-/* Dark mode — gestão de categorias */
-html.dark .bg-indigo-50\/60 {
-    background-color: rgba(30, 27, 75, 0.6) !important;
-}
-
-/* Dark mode — admin section */
-html.dark #admin-stats .bg-rose-50 {
-    background-color: #1f0a0a !important;
-}
-
-html.dark .border-rose-100 {
-    border-color: #450a0a !important;
-}
-
-/* Campo de formulário com erro de validação */
-.input-error {
-    border-color: #f43f5e !important;
-    box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.25);
-}
+html.dark .border-violet-200 { border-color: rgba(139, 92, 246, 0.35) !important; }
+html.dark .text-violet-700,
+html.dark .text-violet-800 { color: #c4b5fd !important; }
+html.dark .text-amber-700 { color: #fcd34d !important; }
+html.dark .bg-blue-50 { background-color: rgba(30, 58, 138, 0.35) !important; }
+html.dark .bg-purple-50 { background-color: rgba(88, 28, 135, 0.35) !important; }
