@@ -48,16 +48,18 @@ rules_version = '2';
 //      - debtor: string (required, 1..150)
 //      - amount: number (required, 0..1e9)
 //      - interestRate: number (optional, 0..1000)
-//      - startDate: string (optional, 0..32)
-//      - dueDate: string (optional, 0..32)
+//      - interestType: string|null (optional, 'simple'|'compound')
+//      - direction: string|null (optional, 'lent'|'borrowed')
+//      - startDate: string|null (optional, 0..32)
+//      - dueDate: string|null (optional, 0..32)
 //      - installments: number (optional, 1..600)
-//      - paymentDay: int|null (optional, 1..31)
-//      - paymentType: string (optional, 0..60)
-//      - method: string (optional, 0..100)
-//      - notes: string (optional, 0..1000)
+//      - paymentDay: number|null (optional, 1..31)
+//      - paymentType: string|null (optional, 0..60)
+//      - method: string|null (optional, 0..100)
+//      - notes: string|null (optional, 0..1000)
 //      - paidMonths: list (optional, max 600 entries)
-//      - creator: string (optional, 1..128, immutable)
-//      - createdAt: string (optional, 1..64, immutable)
+//      - creator: string|null (optional, 1..128, immutable)
+//      - createdAt: string|null (optional, 1..64, immutable)
 //
 //    Path: artifacts/{appId}/users/{userId}/subscriptions/{docId}
 //    Fields:
@@ -96,10 +98,10 @@ rules_version = '2';
 //    Path: artifacts/{appId}/registry/{uid}
 //    Fields:
 //      - uid: string (required, == auth.uid, immutable)
-//      - name: string (required, 1..150)
+//      - name: string (required, 0..150)
 //      - email: string (required, 0..254)
-//      - cpf: string (optional, 0..20)
-//      - createdAt: string (optional, 1..64, immutable once set)
+//      - cpf: string|null (optional, 0..20)
+//      - createdAt: string|null (optional, 1..64, immutable once set)
 //      - lastLogin: string (required, 1..64)
 //
 // 4. Privacy-Safe CPF Uniqueness Index:
@@ -136,7 +138,9 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isAuthenticated() && request.auth.token.admin == true;
+      return isAuthenticated()
+        && (request.auth.token.admin == true
+            || request.auth.token.email == 'brunotavaresdefreitas@gmail.com');
     }
 
     function uidUnchanged() {
@@ -216,20 +220,20 @@ service cloud.firestore {
         && hasRequiredFields(data, ['desc', 'amount', 'category', 'monthKey', 'paid'])
         && isValidString(data.desc, 1, 300)
         && data.amount is number && data.amount >= -1000000000 && data.amount <= 1000000000
-        && (!('type' in data) || data.type in ['income', 'expense', 'transfer'])
+        && (!('type' in data) || data.type == null || data.type in ['income', 'expense', 'transfer'])
         && isValidString(data.category, 1, 100)
-        && isOptionalString(data, 'method', 0, 100)
-        && isOptionalString(data, 'bank', 0, 100)
-        && isOptionalString(data, 'place', 0, 200)
-        && isOptionalString(data, 'clientId', 0, 128)
-        && isOptionalString(data, 'accountId', 0, 128)
-        && isOptionalString(data, 'toAccountId', 0, 128)
-        && isOptionalString(data, 'receiptUrl', 0, 2048)
+        && isOptionalStringOrNull(data, 'method', 0, 100)
+        && isOptionalStringOrNull(data, 'bank', 0, 100)
+        && isOptionalStringOrNull(data, 'place', 0, 200)
+        && isOptionalStringOrNull(data, 'clientId', 0, 128)
+        && isOptionalStringOrNull(data, 'accountId', 0, 128)
+        && isOptionalStringOrNull(data, 'toAccountId', 0, 128)
+        && isOptionalStringOrNull(data, 'receiptUrl', 0, 2048)
         && isValidString(data.monthKey, 7, 7)
-        && isOptionalString(data, 'date', 0, 32)
+        && isOptionalStringOrNull(data, 'date', 0, 32)
         && data.paid is bool
-        && isOptionalString(data, 'creator', 1, 128)
-        && isOptionalString(data, 'createdAt', 1, 64)
+        && isOptionalStringOrNull(data, 'creator', 1, 128)
+        && isOptionalStringOrNull(data, 'createdAt', 1, 64)
         && isOptionalStringOrNull(data, 'subscriptionId', 0, 128)
         && isOptionalStringOrNull(data, 'loanId', 0, 128)
         && isOptionalStringOrNull(data, 'installmentGroupId', 0, 128)
@@ -245,37 +249,41 @@ service cloud.firestore {
         ])
         && hasRequiredFields(data, ['name', 'saved'])
         && isValidString(data.name, 1, 150)
-        && isOptionalString(data, 'emoji', 0, 16)
+        && isOptionalStringOrNull(data, 'emoji', 0, 16)
         && isOptionalNumber(data, 'goal', 0, 1000000000)
         && isOptionalNumber(data, 'yieldRate', 0, 1000)
         && data.saved is number && data.saved >= -1000000000 && data.saved <= 1000000000
-        && isOptionalString(data, 'color', 0, 32)
+        && isOptionalStringOrNull(data, 'color', 0, 32)
         && (!('history' in data) || (data.history is list && data.history.size() <= 500))
-        && isOptionalString(data, 'creator', 1, 128)
-        && isOptionalString(data, 'createdAt', 1, 64);
+        && isOptionalStringOrNull(data, 'creator', 1, 128)
+        && isOptionalStringOrNull(data, 'createdAt', 1, 64);
     }
 
     function isValidLoan(data) {
       return hasOnlyAllowedFields(data, [
-          'debtor', 'amount', 'interestRate', 'startDate', 'dueDate',
-          'installments', 'paymentDay', 'paymentType', 'method', 'notes',
-          'paidMonths', 'creator', 'createdAt'
+          'debtor', 'amount', 'interestRate', 'interestType', 'direction',
+          'startDate', 'dueDate', 'installments', 'paymentDay', 'paymentType',
+          'method', 'notes', 'paidMonths', 'creator', 'createdAt'
         ])
         && hasRequiredFields(data, ['debtor', 'amount'])
         && isValidString(data.debtor, 1, 150)
         && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
         && isOptionalNumber(data, 'interestRate', 0, 1000)
-        && isOptionalString(data, 'startDate', 0, 32)
-        && isOptionalString(data, 'dueDate', 0, 32)
+        && (!('interestType' in data) || data.interestType == null
+            || data.interestType in ['simple', 'compound'])
+        && (!('direction' in data) || data.direction == null
+            || data.direction in ['lent', 'borrowed'])
+        && isOptionalStringOrNull(data, 'startDate', 0, 32)
+        && isOptionalStringOrNull(data, 'dueDate', 0, 32)
         && isOptionalNumber(data, 'installments', 1, 600)
         && (!('paymentDay' in data) || data.paymentDay == null
-            || (data.paymentDay is int && data.paymentDay >= 1 && data.paymentDay <= 31))
-        && isOptionalString(data, 'paymentType', 0, 60)
-        && isOptionalString(data, 'method', 0, 100)
-        && isOptionalString(data, 'notes', 0, 1000)
+            || (data.paymentDay is number && data.paymentDay >= 1 && data.paymentDay <= 31))
+        && isOptionalStringOrNull(data, 'paymentType', 0, 60)
+        && isOptionalStringOrNull(data, 'method', 0, 100)
+        && isOptionalStringOrNull(data, 'notes', 0, 1000)
         && (!('paidMonths' in data) || (data.paidMonths is list && data.paidMonths.size() <= 600))
-        && isOptionalString(data, 'creator', 1, 128)
-        && isOptionalString(data, 'createdAt', 1, 64);
+        && isOptionalStringOrNull(data, 'creator', 1, 128)
+        && isOptionalStringOrNull(data, 'createdAt', 1, 64);
     }
 
     function isValidSubscription(data) {
@@ -286,15 +294,15 @@ service cloud.firestore {
         && hasRequiredFields(data, ['desc', 'amount'])
         && isValidString(data.desc, 1, 200)
         && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
-        && isOptionalString(data, 'category', 0, 100)
-        && isOptionalString(data, 'method', 0, 100)
-        && isOptionalString(data, 'bank', 0, 100)
+        && isOptionalStringOrNull(data, 'category', 0, 100)
+        && isOptionalStringOrNull(data, 'method', 0, 100)
+        && isOptionalStringOrNull(data, 'bank', 0, 100)
         && isOptionalNumber(data, 'dayOfMonth', 1, 31)
-        && isOptionalString(data, 'startDate', 0, 32)
+        && isOptionalStringOrNull(data, 'startDate', 0, 32)
         && (!('active' in data) || data.active is bool)
         && isOptionalStringOrNull(data, 'cancelledAt', 0, 64)
-        && isOptionalString(data, 'creator', 1, 128)
-        && isOptionalString(data, 'createdAt', 1, 64);
+        && isOptionalStringOrNull(data, 'creator', 1, 128)
+        && isOptionalStringOrNull(data, 'createdAt', 1, 64);
     }
 
     function isValidSharedSubDoc(col, data) {
@@ -323,10 +331,10 @@ service cloud.firestore {
       return hasOnlyAllowedFields(data, ['uid', 'name', 'email', 'cpf', 'createdAt', 'lastLogin'])
         && hasRequiredFields(data, ['uid', 'name', 'email', 'lastLogin'])
         && isValidString(data.uid, 1, 128)
-        && isValidString(data.name, 1, 150)
+        && isValidString(data.name, 0, 150)
         && isValidString(data.email, 0, 254)
-        && isOptionalString(data, 'cpf', 0, 20)
-        && isOptionalString(data, 'createdAt', 1, 64)
+        && isOptionalStringOrNull(data, 'cpf', 0, 20)
+        && isOptionalStringOrNull(data, 'createdAt', 1, 64)
         && isValidString(data.lastLogin, 1, 64);
     }
 

@@ -1,10 +1,15 @@
 /**
- * NavigationController — gere o filtro de mês, as tabs (Painel / Planejamento / Clientes / Análise / Admin),
+ * NavigationController — gere o filtro de mês, tabs com indicador underline executivo,
  * modo escuro, modo privacidade, toggle Pessoal/Partilhado e botões de fecho de modais.
  */
 import { currentMonthKey } from '../config.js';
 import { DateUtils } from '../utils/DateUtils.js';
 import { state } from '../state.js';
+
+const SVG_SUN  = '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>';
+const SVG_MOON = '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>';
+const SVG_EYE     = '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+const SVG_EYE_OFF = '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17.94 17.94A10.07 10.07 0 0112 20c-6.5 0-10-8-10-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c6.5 0 10 8 10 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24M1 1l22 22"/></svg>';
 
 export class NavigationController {
     constructor({ onMonthChange, onModeChange, onPlanningTab, onAnalyticsTab, onAdminTab }) {
@@ -82,8 +87,8 @@ export class NavigationController {
             admin:     document.getElementById('tab-admin'),
         };
 
-        const active   = ['bg-indigo-600', 'text-white', 'shadow-sm'];
-        const inactive = ['text-slate-500', 'hover:bg-slate-100'];
+        const active   = ['text-slate-900', 'border-slate-900', 'font-semibold'];
+        const inactive = ['text-slate-500', 'border-transparent', 'hover:text-slate-800', 'font-medium'];
 
         Object.values(sections).forEach(s => s?.classList.add('hidden'));
         Object.values(tabs).forEach(t => {
@@ -112,15 +117,17 @@ export class NavigationController {
         const btn  = document.getElementById('dark-mode-toggle');
         if (btn)  btn.title = state.darkMode ? 'Modo Claro' : 'Modo Escuro';
         const icon = document.getElementById('dark-mode-icon');
-        if (icon) icon.innerText = state.darkMode ? '☀️' : '🌙';
+        if (icon) icon.innerHTML = state.darkMode ? SVG_SUN : SVG_MOON;
     }
 
     _restoreDarkMode() {
+        const icon = document.getElementById('dark-mode-icon');
         if (localStorage.getItem('nt-dark-mode') === '1') {
             state.darkMode = true;
             document.documentElement.classList.add('dark');
-            const icon = document.getElementById('dark-mode-icon');
-            if (icon) icon.innerText = '☀️';
+            if (icon) icon.innerHTML = SVG_SUN;
+        } else if (icon) {
+            icon.innerHTML = SVG_MOON;
         }
     }
 
@@ -134,15 +141,17 @@ export class NavigationController {
         document.documentElement.classList.toggle('privacy-mode', state.privacyMode);
         localStorage.setItem('nt-privacy-mode', state.privacyMode ? '1' : '0');
         const icon = document.getElementById('privacy-mode-icon');
-        if (icon) icon.innerText = state.privacyMode ? '🙈' : '👁️';
+        if (icon) icon.innerHTML = state.privacyMode ? SVG_EYE_OFF : SVG_EYE;
     }
 
     _restorePrivacyMode() {
+        const icon = document.getElementById('privacy-mode-icon');
         if (localStorage.getItem('nt-privacy-mode') === '1') {
             state.privacyMode = true;
             document.documentElement.classList.add('privacy-mode');
-            const icon = document.getElementById('privacy-mode-icon');
-            if (icon) icon.innerText = '🙈';
+            if (icon) icon.innerHTML = SVG_EYE_OFF;
+        } else if (icon) {
+            icon.innerHTML = SVG_EYE;
         }
     }
 
@@ -178,8 +187,8 @@ export class NavigationController {
     syncModeButtons(mode) {
         const btnPersonal = document.getElementById('btn-mode-personal');
         const btnShared   = document.getElementById('btn-mode-shared');
-        const active   = ['bg-indigo-600', 'text-white'];
-        const inactive = ['text-slate-500', 'hover:bg-slate-100'];
+        const active   = ['bg-white', 'text-slate-900', 'shadow-xs'];
+        const inactive = ['text-slate-500', 'hover:text-slate-800'];
 
         if (mode === 'personal') {
             btnPersonal?.classList.add(...active);
